@@ -143,8 +143,8 @@ addEventListener('keydown', (e) => { if (e.code === 'Space' && snap && snap.phas
 function chip(p, extra) {
   const d = document.createElement('div'); d.className = 'q';
   const i = document.createElement('i'); i.style.background = p.color; d.appendChild(i);
-  const s = document.createElement('span'); s.textContent = p.name + (p.bot ? ' 🤖' : '') + (p.up ? '' : ' (끊김)'); d.appendChild(s);
-  const e = document.createElement('em'); e.textContent = extra || (p.wins ? p.wins + '승' : ''); d.appendChild(e);
+  const s = document.createElement('span'); s.textContent = p.name + (p.bot ? ' 🤖' : '') + (p.acct ? ' · ' + p.acct : '') + (p.up ? '' : ' (끊김)'); d.appendChild(s);
+  const e = document.createElement('em'); e.textContent = extra || (p.rec ? p.rec.w + '승 ' + p.rec.l + '패' : p.wins ? '오늘 ' + p.wins + '승' : ''); d.appendChild(e);
   return d;
 }
 function onSnap(m) {
@@ -281,7 +281,7 @@ function setFencers(b) {
   }
 }
 function pose(F, f, dt, t) {
-  F.x += (f.x - F.x) * (1 - Math.exp(-dt * 22));
+  F.x += (f.x - F.x) * (1 - Math.exp(-dt * 45)); // (서버 위치를 거의 바로 따라감)
   const face = f.side === 'L' ? 1 : -1;
   F.root.position.x = F.x; F.root.scale.x = face;
   const ext = f.ext || 0;

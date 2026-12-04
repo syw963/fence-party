@@ -16,7 +16,7 @@
   .center { flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: max(20px, env(safe-area-inset-top)) 24px max(20px, env(safe-area-inset-bottom)); text-align: center; overflow-y: auto; }
   h1 { margin: 0; font-size: clamp(34px, 10vw, 52px); line-height: .9; font-weight: 900; font-style: italic; }
   h1 span { display: block; color: var(--gold); }
-  .sub { margin: 0; color: var(--dim); font-size: 16px; }
+  .sub { margin: 0; color: var(--dim); font-size: 16px; white-space: pre-line; }
   input { width: min(360px, 100%); height: 58px; border-radius: 16px; border: 2px solid var(--line); background: var(--panel); color: var(--text); font: 700 22px var(--font); text-align: center; outline: none; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
   button { touch-action: manipulation; }
   .big { width: min(360px, 100%); height: 58px; border: 0; border-radius: 16px; background: #ff3d5a; color: #fff; font: 900 21px var(--font); box-shadow: 0 6px 0 #a3162d; }
@@ -154,7 +154,8 @@
         render();
       } else if (m.t === 'me') { var was = st; st = m; if (was && was.phase !== 'fight' && m.phase === 'fight' && m.side) vibe(40); render(); }
       else if (m.t === 'fx') onFx(m.k);
-      else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : '닉네임을 확인해 주세요'; }
+      else if (m.t === 'acct') { if (m.ok && !me) $('join-sub').textContent = '계정 ' + m.id + '(으)로 들어가요'; }
+      else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : m.code === 'acct_in_use' ? '이 계정으로 이미 다른 폰이 들어와 있어요' : '닉네임을 확인해 주세요'; }
     };
     ws.onclose = function () { $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
   }
@@ -191,7 +192,9 @@
     // 기다리는 중
     show('scr-wait');
     $('pos').textContent = st.phase === 'lobby' ? '대기실' : st.next ? '다음 차례!' : st.pos >= 2 ? (st.pos - 1) + '번째' : '대기 중';
-    $('wait-sub').textContent = st.phase === 'lobby' ? (st.n < 2 ? '한 명 더 들어오면 시작할 수 있어요' : '큰 화면에서 시작을 누르면 시작해요') : (me.name + ' · ' + (st.wins || 0) + '승');
+    var R = st.rec, recTxt = R ? '내 기록 ' + R.w + '승 ' + R.l + '패' + (R.best > 1 ? ' · 최고 ' + R.best + '연승' : '') : '';
+    $('wait-sub').textContent = st.phase === 'lobby' ? (st.n < 2 ? '한 명 더 들어오면 시작할 수 있어요' : '큰 화면에서 시작을 누르면 시작해요') + (recTxt ? '\n' + recTxt : '') : (recTxt || ('오늘 ' + (st.wins || 0) + '승'));
+    $('myname').textContent = me.name + (st.acct ? ' · ' + st.acct : '');
     var F = st.fight;
     $('cheers').style.display = F && st.phase !== 'lobby' ? '' : 'none';
     if (F) ['L', 'R'].forEach(function (s, i) { var b = $('cheer' + s); b.style.background = F[i].color; b.querySelector('span').textContent = F[i].name + ' ' + F[i].score; });
@@ -212,7 +215,7 @@
     if (e.pointerId !== stickId) return;
     var r = zl.getBoundingClientRect(), dx = Math.max(-50, Math.min(50, e.clientX - r.left - sx));
     $('knob').style.transform = 'translateX(' + dx + 'px)';
-    setMv(dx > 16 ? 1 : dx < -16 ? -1 : 0);
+    setMv(dx > 10 ? 1 : dx < -10 ? -1 : 0);
   });
   function stickEnd(e) { if (e.pointerId !== stickId) return; stickId = null; $('stick').classList.remove('on'); setMv(0); }
   zl.addEventListener('pointerup', stickEnd); zl.addEventListener('pointercancel', stickEnd);
@@ -220,7 +223,7 @@
 
   // ---------- 오른쪽: 탭 · 꾹 · 쓸기 ----------
   var act = null; // { id, x0, y0, t0, charging, used, timer }
-  var CHARGE_MIN = 450, HOLD_MS = 170, SWIPE = 26;
+  var CHARGE_MIN = 450, HOLD_MS = 170, SWIPE = 18;
   function A(a, v) { send({ t: 'act', a: a, v: v }); }
   function chgShow(on, x, y) { var c = $('chg'); c.classList.toggle('on', on); if (on) { c.style.left = x + 'px'; c.style.top = y + 'px'; } }
   var chgRaf = 0;

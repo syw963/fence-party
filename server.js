@@ -25,7 +25,7 @@ const REACH0 = 1.5;         // 가만히 있을 때 몸 중심에서 칼끝까�
 const SPEED_F = 2.2, SPEED_B = 1.7; // 앞으로 / 뒤로 걷는 빠르기 (m/s)
 // wind: 준비 동작 · act: 칼이 뻗는 구간(이때만 닿음) · rec: 거두는 시간(빈틈) · ext: 팔이 더 뻗는 길이 · step: 몸이 앞으로 나가는 길이
 const ATK = {
-  lunge: { wind: 70, act: 140, rec: 300, ext: 0.45, step: 0.6 },
+  lunge: { wind: 45, act: 140, rec: 300, ext: 0.45, step: 0.6 },
   riposte: { wind: 0, act: 130, rec: 260, ext: 0.45, step: 0.5 },
   heavy: { wind: 130, act: 170, rec: 560, ext: 0.6, step: 1.0 },
 };
@@ -41,6 +41,28 @@ const DOUBLE_MS = 40;       // 두 사람 칼이 이 안에 같이 닿으면 동
 const HITSTOP_TOUCH = 100, HITSTOP_CLASH = 60; // 맞았을 때 / 칼끼리 부딪혔을 때 잠깐 멈춤
 const TOUCH_PAUSE = 1500, READY_MS = 1100, OVER_MS = 4500;
 const MAX_STREAK = 3;       // 이만큼 연속으로 이기면 (3명 이상일 때) 줄 뒤로 가서 쉬어요
+// ---------- 기록 (허브 계정별) ----------
+// 허브로 들어온 사람만 계정 아이디로 쌓임 (손님 · 로봇은 안 쌓임). 로봇과 한 경기는 연습이라 승패에 안 넣음.
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const REC_FILE = path.join(DATA_DIR, 'records.json');
+let records = {};
+try { const v = JSON.parse(fs.readFileSync(REC_FILE, 'utf8')); if (v && typeof v === 'object') records = v; } catch { /* 처음 */ }
+let recTimer = null;
+function saveRecords() {
+  clearTimeout(recTimer);
+  recTimer = setTimeout(() => {
+    try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(REC_FILE + '.tmp', JSON.stringify(records, null, 1)); fs.renameSync(REC_FILE + '.tmp', REC_FILE); }
+    catch (e) { console.log('  기록 저장 실패: ' + e.message); }
+  }, 300);
+}
+const okAcct = (id) => typeof id === 'string' && id && id !== '__proto__' && id !== 'constructor';
+function rec(acct) {
+  if (!okAcct(acct)) return null;
+  if (!Object.prototype.hasOwnProperty.call(records, acct)) records[acct] = { w: 0, l: 0, tf: 0, ta: 0, best: 0, streak: 0 };
+  return records[acct];
+}
+const recOut = (acct) => { const r = okAcct(acct) && Object.prototype.hasOwnProperty.call(records, acct) ? records[acct] : null; return r ? { w: r.w, l: r.l, tf: r.tf, ta: r.ta, best: r.best } : null; };
+
 const COLORS = ['#2f8bff', '#ff3d5a', '#3ddc5b', '#ffc21a', '#b05cff', '#ff8a1a', '#1fd6c8', '#ff5cc8'];
 
 // ---------- 허브(party-hub) ----------
@@ -242,6 +264,12 @@ function startBout() {
 function endBout(winSide) {
   const W = bout[winSide], Lo = other(W);
   W.p.wins++; W.p.streak++; Lo.p.streak = 0;
+  if (!W.p.bot && !Lo.p.bot) { // 사람끼리 한 경기만 기록
+    const rw = rec(W.p.acct), rl = rec(Lo.p.acct);
+    if (rw) { rw.w++; rw.streak++; rw.best = Math.max(rw.best, rw.streak); rw.tf += W.score; rw.ta += Lo.score; }
+    if (rl) { rl.l++; rl.streak = 0; rl.tf += Lo.score; rl.ta += W.score; }
+    if (rw || rl) saveRecords();
+  }
   lastWin = { name: W.p.name, color: W.p.color, score: [bout.L.score, bout.R.score], streak: W.p.streak };
   console.log(`  ${W.p.name} 승 (${bout.L.score}:${bout.R.score})`);
   // 진 사람은 줄 맨 뒤로, 이긴 사람은 남음 (연승 제한에 걸리면 이긴 사람도 맨 뒤로)
@@ -326,14 +354,14 @@ function fxTo(f, k) { if (f.p.ws) send(f.p.ws, { t: 'fx', k }); }
 function fv(f) {
   return { id: f.id, name: f.p.name, color: f.p.color, side: f.side, score: f.score, x: Math.round(f.x * 1000) / 1000, st: f.st, e: Math.round(simT - f.stT), ext: Math.round(extK(f) * 100) / 100, type: f.atk ? f.atk.type : null, line: f.line, chg: f.st === 'charge' ? Math.min(1, (simT - f.chgAt) / CHARGE_MIN) : 0, rip: simT < f.ripUntil, mv: f.mv };
 }
-function queueList() { return order.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up, wins: p.wins, streak: p.streak, acct: p.acct })); }
+function queueList() { return order.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up, wins: p.wins, streak: p.streak, acct: p.acct, rec: recOut(p.acct) })); }
 function hostSnap() {
   return { t: 'snap', phase, target, cd: Math.max(0, phaseEnd - Date.now()), queue: queueList(), bout: bout ? { L: fv(bout.L), R: fv(bout.R) } : null, last: lastWin, url: joinUrl(), max: MAX_PLAYERS };
 }
 let lastHost = 0;
-function hostFrame(real) { // 경기 중엔 초당 30번, 아니면 바뀔 때만
+function hostFrame(real) { // 경기 중엔 매 틱(초당 60번, 메인 화면은 같은 컴퓨터라 부담 없음), 아니면 바뀔 때만
   if (!hosts.size) return;
-  if (bout && phase !== 'lobby' && real - lastHost >= 33) { lastHost = real; const s = JSON.stringify(hostSnap()); for (const ws of hosts) send(ws, s); }
+  if (bout && phase !== 'lobby' && real - lastHost >= 15) { lastHost = real; const s = JSON.stringify(hostSnap()); for (const ws of hosts) send(ws, s); }
 }
 let pushTimer = null;
 function pushAll() { // 폰 · 메인 화면에 상태 알림 (모아서)
@@ -353,7 +381,7 @@ function phoneState(p) {
     side: f ? f.side : null, score: f ? f.score : 0, line: f ? f.line : 1,
     opp: o ? { name: o.p.name, color: o.p.color, score: o.score } : null,
     fight: bout ? [{ name: bout.L.p.name, color: bout.L.p.color, score: bout.L.score }, { name: bout.R.p.name, color: bout.R.p.color, score: bout.R.score }] : null,
-    next: !f && order[2] === p.id, wins: p.wins, streak: p.streak, last: lastWin,
+    next: !f && order[2] === p.id, wins: p.wins, streak: p.streak, last: lastWin, acct: p.acct, rec: recOut(p.acct),
   };
   const s = JSON.stringify(m);
   if (s !== p.lastSent) { p.lastSent = s; send(p.ws, s); }
@@ -389,6 +417,7 @@ function onPhone(ws, m) {
     let p = players.get(m.key);
     if (!p) {
       if (players.size >= MAX_PLAYERS) return send(ws, { t: 'error', code: 'full' });
+      if (ws.acct) for (const q of players.values()) if (q.acct === ws.acct && q.up) return send(ws, { t: 'error', code: 'acct_in_use' });
       p = { key: m.key, id: nextId++, name, color: freeColor(), ws: null, up: false, acct: ws.acct || null, bot: null, wins: 0, streak: 0, lostAt: 0 };
       players.set(m.key, p); order.push(p.id);
       console.log(`  + ${name}`);

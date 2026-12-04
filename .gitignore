@@ -3,3 +3,6 @@ node_modules/
 
 # 맥이 만드는 파일
 .DS_Store
+
+# 기록 (이 컴퓨터에만 남김)
+data/
