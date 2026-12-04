@@ -1,0 +1,5 @@
+# 설치하면 생기는 폴더 (npm install로 다시 만들 수 있음)
+node_modules/
+
+# 맥이 만드는 파일
+.DS_Store
