@@ -4,6 +4,7 @@
 // - 판정은 전부 서버가 함 (찌르기가 닿는 순간, 막기 시간 창, 점수). 폰은 '무엇을 눌렀는지'만 보냄.
 // - 대기열: 들어온 순서대로 줄을 서고, 이긴 사람이 남아서 다음 도전자를 받음 (연승 제한 있음)
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -352,9 +353,9 @@ function send(ws, m) { if (ws && ws.readyState === 1) ws.send(typeof m === 'stri
 function fxAll(m) { const s = JSON.stringify(Object.assign({ t: 'fx' }, m)); for (const ws of hosts) send(ws, s); }
 function fxTo(f, k) { if (f.p.ws) send(f.p.ws, { t: 'fx', k }); }
 function fv(f) {
-  return { id: f.id, name: f.p.name, color: f.p.color, side: f.side, score: f.score, x: Math.round(f.x * 1000) / 1000, st: f.st, e: Math.round(simT - f.stT), ext: Math.round(extK(f) * 100) / 100, type: f.atk ? f.atk.type : null, line: f.line, chg: f.st === 'charge' ? Math.min(1, (simT - f.chgAt) / CHARGE_MIN) : 0, rip: simT < f.ripUntil, mv: f.mv };
+  return { id: f.id, name: f.p.name, color: f.p.color, side: f.side, score: f.score, x: Math.round(f.x * 1000) / 1000, st: f.st, e: Math.round(simT - f.stT), ext: Math.round(extK(f) * 100) / 100, type: f.atk ? f.atk.type : null, line: f.line, chg: f.st === 'charge' ? Math.min(1, (simT - f.chgAt) / CHARGE_MIN) : 0, rip: simT < f.ripUntil, mv: f.mv, motion: !!f.p.motion };
 }
-function queueList() { return order.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up, wins: p.wins, streak: p.streak, acct: p.acct, rec: recOut(p.acct) })); }
+function queueList() { return order.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up, wins: p.wins, streak: p.streak, acct: p.acct, rec: recOut(p.acct), motion: !!p.motion })); }
 function hostSnap() {
   return { t: 'snap', phase, target, cd: Math.max(0, phaseEnd - Date.now()), queue: queueList(), bout: bout ? { L: fv(bout.L), R: fv(bout.R) } : null, last: lastWin, url: joinUrl(), max: MAX_PLAYERS };
 }
@@ -436,11 +437,80 @@ function onPhone(ws, m) {
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { try { p.ws.close(); } catch { /* 무시 */ } }
-  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p;
+  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = !!ws.sse; // (HTTPS로 붙은 폰 = 휘두르기 모드)
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
   pushAll();
 }
+
+// ---------- 휘두르기 모드용 HTTPS (폰 센서는 HTTPS에서만 열림) ----------
+// 인증서는 이 컴퓨터가 직접 만들어 data/cert.json에 둠 (폰에서 처음 한 번 '계속'). 노트북 주소가 바뀌면 새로 만듦.
+// 아이폰 사파리는 이런 인증서로는 웹소켓(wss)을 못 써서, HTTPS 폰은 서버 → 폰 SSE, 폰 → 서버 POST로 주고받음.
+let HTTPS_PORT = Number(process.env.HTTPS_PORT) || 0; // 0이면 PORT+100
+let httpsUp = false;
+const motionUrl = () => (httpsUp ? `https://${lanHost()}:${HTTPS_PORT}/` : null);
+function lanHost() { const lan = lanAddresses(); return process.env.HOST_IP || (lan[0] && lan[0].address) || 'localhost'; }
+function loadCert() {
+  let selfsigned; try { selfsigned = require('selfsigned'); } catch { return null; } // (부품이 없으면 휘두르기 모드만 꺼짐)
+  const ips = ['127.0.0.1', ...lanAddresses().map((a) => a.address)];
+  if (process.env.HOST_IP && !ips.includes(process.env.HOST_IP)) ips.push(process.env.HOST_IP);
+  const file = path.join(DATA_DIR, 'cert.json');
+  let old = null; try { old = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 처음 */ }
+  if (old && old.key && old.cert && Array.isArray(old.ips) && ips.every((ip) => old.ips.includes(ip))) return old;
+  const all = [...new Set([...ips, ...((old && old.ips) || [])])].slice(-12);
+  const pem = selfsigned.generate([{ name: 'commonName', value: 'FENCE PARTY ' + lanHost() }], {
+    days: 3650, keySize: 2048, algorithm: 'sha256',
+    extensions: [{ name: 'basicConstraints', cA: false }, { name: 'subjectAltName', altNames: [{ type: 2, value: 'localhost' }, ...all.map((ip) => ({ type: 7, ip }))] }],
+  });
+  const c = { key: pem.private, cert: pem.cert, ips: all, made: Date.now() };
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(file, JSON.stringify(c)); } catch (e) { console.log('  인증서 저장 실패: ' + e.message); }
+  console.log('  휘두르기 모드용 인증서를 새로 만들었어요 (폰에서 처음 한 번 "계속"을 눌러야 해요)');
+  return c;
+}
+// SSE로 붙은 폰을 웹소켓처럼 다룸 (send · close · readyState만 있으면 나머지 코드가 그대로 돌아감)
+const sseConns = new Map(); // 연결 아이디 → conn
+function sseOpen(req, res, cid) {
+  const old = sseConns.get(cid); if (old) old.close();
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  try { req.socket.setNoDelay(true); } catch { /* 무시 */ }
+  res.write('retry: 800\n\n');
+  const conn = {
+    sse: true, readyState: 1, local: false, player: null, role: null, acct: null,
+    send(s) { if (conn.readyState === 1) try { res.write('data: ' + s + '\n\n'); } catch { /* 끊김 */ } },
+    close() { if (conn.readyState !== 1) return; conn.readyState = 3; try { res.end(); } catch { /* 무시 */ } },
+  };
+  sseConns.set(cid, conn);
+  const beat = setInterval(() => { try { res.write(': \n\n'); } catch { /* 무시 */ } }, 15000);
+  req.on('close', () => { clearInterval(beat); conn.readyState = 3; if (sseConns.get(cid) === conn) sseConns.delete(cid); onClose(conn); });
+}
+function httpsHandler(req, res) {
+  let u; try { u = new URL(req.url, 'https://x'); } catch { res.writeHead(400); return res.end(); }
+  const p = decodeURIComponent(u.pathname);
+  if (p.includes('\0')) { res.writeHead(400); return res.end(); }
+  if (p === '/events') { const cid = u.searchParams.get('c'); if (!validKey(cid)) { res.writeHead(400); return res.end(); } return sseOpen(req, res, cid); }
+  if (p === '/send' && req.method === 'POST') {
+    let body = ''; req.setEncoding('utf8');
+    req.on('data', (c) => { body += c; if (body.length > 16 * 1024) req.destroy(); });
+    req.on('end', () => {
+      res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
+      let m; try { m = JSON.parse(body); } catch { return; }
+      const conn = m && validKey(m.c) && sseConns.get(m.c); if (!conn) return;
+      for (const x of Array.isArray(m.ms) ? m.ms.slice(0, 32) : []) if (x && typeof x === 'object' && typeof x.t === 'string' && x.t !== 'host') onPhone(conn, x);
+    });
+    return;
+  }
+  if (p === '/hub.js') { // HTTPS 쪽에서는 허브(http)와 웹소켓을 못 붙여서, 넘겨받은 표 · 닉네임만 꺼내 씀
+    res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
+    if (!HUB_URL) return res.end('window.HUB = null;');
+    return res.end(HUB_STUB.replace('__PORT__', String(HUB_PORT)));
+  }
+  return route(req, res, p, false);
+}
+const HUB_STUB = `(function () {
+  var g = function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }, s = function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} };
+  if (location.hash.indexOf('hub=') >= 0) { var q = new URLSearchParams(location.hash.slice(1)); s('hub_token', q.get('hub') || ''); if (q.get('name')) s('hub_name', q.get('name')); }
+  window.HUB = { game: 'fence', port: __PORT__, host: false, noLink: true, token: g('hub_token'), name: g('hub_name'), setName: function (n) { if (n) s('hub_name', n); }, home: function () {} };
+})();`;
 
 // ---------- HTTP ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -455,9 +525,12 @@ const server = http.createServer((req, res) => {
   let p;
   try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400); return res.end(); }
   if (p.includes('\0')) { res.writeHead(400); return res.end(); }
+  route(req, res, p, true);
+});
+function route(req, res, p, plain) {
   if (p === '/') return sendFile(res, path.join(PUBLIC_DIR, 'play.html'));
   if (p === '/host') {
-    if (!isLocal(req.socket.remoteAddress)) { res.writeHead(302, { Location: '/' }); return res.end(); }
+    if (!plain || !isLocal(req.socket.remoteAddress)) { res.writeHead(302, { Location: '/' }); return res.end(); }
     return sendFile(res, path.join(PUBLIC_DIR, 'host.html'));
   }
   if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
@@ -467,7 +540,7 @@ const server = http.createServer((req, res) => {
     let boot = ''; try { boot = fs.readFileSync(path.join(HUB_DIR || '', 'public', 'hubboot.js'), 'utf8'); } catch { /* 허브 파일을 못 찾음 */ }
     return res.end('window.HUB_CFG = ' + JSON.stringify({ port: HUB_PORT, game: process.env.HUB_GAME || 'fence' }) + ';\n' + (boot || 'window.HUB = null;'));
   }
-  if (p === '/api/info') { res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ url: joinUrl() })); }
+  if (p === '/api/info') { res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ url: joinUrl(), motion: motionUrl(), touch: `http://${lanHost()}:${port}/` })); }
   if (p === '/qr.svg') {
     const qr = qrcode(0, 'M'); qr.addData(joinUrl()); qr.make();
     res.writeHead(200, { 'Content-Type': TYPES['.svg'], 'Cache-Control': 'no-store' });
@@ -476,7 +549,7 @@ const server = http.createServer((req, res) => {
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   sendFile(res, file);
-});
+}
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
@@ -492,7 +565,10 @@ wss.on('connection', (ws, req) => {
     if (ws.role === 'host') return onHost(ws, m);
     onPhone(ws, m);
   });
-  ws.on('close', () => {
+  ws.on('close', () => onClose(ws));
+});
+function onClose(ws) {
+  {
     hosts.delete(ws);
     const p = ws.player;
     if (p && p.ws === ws) {
@@ -506,8 +582,8 @@ wss.on('connection', (ws, req) => {
       }, 30000);
       pushAll();
     }
-  });
-});
+  }
+}
 setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; try { ws.ping(); } catch { /* 무시 */ } } }, 5000).unref();
 
 // ---------- 시작 ----------
@@ -523,9 +599,21 @@ server.on('listening', () => {
   console.log('');
   console.log(`  메인 화면 (이 컴퓨터) : ${hostUrl}`);
   console.log(`  폰 접속 주소          : ${joinUrl()}`);
+  startHttps();
   if (!lanAddresses().length) console.log('  ! 와이파이 주소를 찾지 못했어요. 와이파이에 연결돼 있는지 확인해 주세요.');
   console.log('  끄려면 Ctrl + C');
   console.log('');
   if (process.platform === 'darwin' && !process.env.NO_OPEN) exec(`open "${hostUrl}"`);
 });
 server.listen(port, '0.0.0.0');
+function startHttps() {
+  const cert = loadCert();
+  if (!cert) { console.log('  (휘두르기 모드 꺼짐: 이 폴더에서 npm install 을 한 번 해 주세요)'); return; }
+  if (!HTTPS_PORT) HTTPS_PORT = port + 100;
+  const hs = https.createServer({ key: cert.key, cert: cert.cert }, httpsHandler);
+  hs.keepAliveTimeout = 65000;
+  let n = 0;
+  hs.on('error', (e) => { if (e.code === 'EADDRINUSE' && n++ < 10) { HTTPS_PORT++; hs.listen(HTTPS_PORT, '0.0.0.0'); } else console.log('  휘두르기 모드용 HTTPS를 못 켰어요: ' + e.message); });
+  hs.on('listening', () => { httpsUp = true; console.log(`  휘두르기 모드 (폰)   : ${motionUrl()}  (처음 한 번 "안전하지 않음 → 계속")`); });
+  hs.listen(HTTPS_PORT, '0.0.0.0');
+}

@@ -61,6 +61,25 @@
   #state { position: absolute; top: 46px; left: 0; right: 0; text-align: center; font-size: 14px; color: var(--gold); font-weight: 800; pointer-events: none; z-index: 3; }
   #net { position: fixed; top: 0; left: 0; right: 0; background: #ff3d5a; color: #fff; text-align: center; font-size: 13px; padding: 4px; display: none; z-index: 9; }
   #net.on { display: block; }
+  .mode { background: none; border: 2px solid var(--line); border-radius: 14px; color: var(--text); font: 800 15px var(--font); padding: 10px 16px; }
+  .mode small { display: block; font-weight: 600; color: var(--dim); font-size: 12px; margin-top: 2px; }
+  /* 휘두르기 모드 화면 (세로) */
+  #scr-mot { flex-direction: column; padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); gap: 10px; }
+  #scr-mot .top { position: static; }
+  .mstat { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; }
+  .mline { display: flex; flex-direction: column; gap: 8px; }
+  .mline div { width: 150px; height: 34px; border-radius: 12px; background: rgba(255,255,255,.08); color: rgba(255,255,255,.45); font-weight: 900; line-height: 34px; }
+  .mline div.on { background: var(--me); color: #fff; }
+  .mlast { font-size: 26px; font-weight: 900; font-style: italic; min-height: 34px; }
+  .mhint { font-size: 12.5px; color: var(--dim); line-height: 1.6; }
+  .mhint b { color: var(--text); }
+  .mbot { display: flex; gap: 10px; height: 38%; min-height: 180px; }
+  .pad { flex: 3; position: relative; border-radius: 22px; background: rgba(255,255,255,.05); border: 2px solid var(--line); touch-action: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 10px; color: rgba(255,255,255,.35); font-weight: 900; font-size: 14px; }
+  .pad.fwd { background: rgba(61,220,91,.16); } .pad.back { background: rgba(255,61,90,.14); }
+  .chgb { flex: 2; border-radius: 22px; border: 0; background: #2c3042; color: #fff; font: 900 16px var(--font); touch-action: none; line-height: 1.4; }
+  .chgb.on { background: var(--me); }
+  .chgb.ready { background: var(--gold); color: #14151c; }
+  .sensor { width: min(360px, 100%); }
   .haptic { position: fixed; left: -100px; top: -100px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>
 </head>
@@ -76,6 +95,7 @@
   <input id="name" maxlength="12" placeholder="닉네임" autocomplete="off">
   <button class="big" id="go">참가하기</button>
   <p class="msg" id="msg"></p>
+  <button class="mode modeBtn" hidden></button>
 </section>
 
 <section class="screen center" id="scr-wait">
@@ -87,6 +107,8 @@
     <button class="cheer" id="cheerR"><b>👏</b><span></span></button>
   </div>
   <p class="note">기다리는 동안 응원 버튼을 누르면 큰 화면 관중이 들썩여요.<br>내 차례가 되면 폰이 저절로 컨트롤러로 바뀌어요. <b>가로</b>로 잡으면 편해요.</p>
+  <button class="big sensor sensorBtn" hidden>📱 센서 켜기</button>
+  <button class="mode modeBtn" hidden></button>
   <button class="link" id="leave">나가기</button>
 </section>
 
@@ -106,7 +128,27 @@
   <div id="state"></div>
 </section>
 
+<section class="screen" id="scr-mot">
+  <div class="top" id="mtop"></div>
+  <div class="mstat">
+    <div class="mlast" id="mlast"></div>
+    <div class="mline" id="mline"><div>위</div><div>가운데</div><div>아래</div></div>
+    <div id="mstate" style="color:var(--gold);font-weight:800"></div>
+    <button class="big sensor sensorBtn" hidden>📱 센서 켜기</button>
+    <p class="mhint">폰을 <b>세로로 칼처럼</b> 쥐고 윗쪽을 큰 화면 쪽으로<br><b>앞으로 쭉</b> 찌르기 · <b>손목 휙</b> 막기 · <b>폰 기울이기</b> 칼 높이</p>
+  </div>
+  <div class="mbot">
+    <div class="pad" id="pad"><span>▲ 앞으로</span><span>엄지로 밀기</span><span>▼ 뒤로</span></div>
+    <button class="chgb" id="chgb">꾹 누른 채<br>찌르면<br>강한 찌르기</button>
+  </div>
+</section>
+
+<script>
+  // 터치 모드 ↔ 휘두르기 모드로 옮길 때 주소 뒤에 실려 온 내 열쇠(같은 사람으로 이어 감)를 먼저 저장
+  (function () { var m = location.hash.match(/[#&]key=([A-Za-z0-9_-]{8,64})/), n = location.hash.match(/[#&]nm=([^&]*)/); try { if (m) localStorage.setItem('fence_key', m[1]); if (n) localStorage.setItem('fence_name', decodeURIComponent(n[1])); } catch (e) { /* 무시 */ } })();
+</script>
 <script src="/hub.js"></script>
+<script src="/motion.js"></script>
 <script>
 (function () {
   'use strict';
@@ -142,12 +184,37 @@
   function onFx(k) { var f = FX[k]; if (!f) return; vibe(f.v); flash(f.c || (me && me.color) || '#fff'); toast(f.t, f.c || (me && me.color), k === 'parry_ok' ? 650 : 800); }
 
   // ---------- 서버 ----------
-  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  // 터치 모드(http): 웹소켓. 휘두르기 모드(https): 아이폰이 자체 인증서로 wss를 못 써서 서버 → 폰 SSE, 폰 → 서버 POST
+  var MOTION = location.protocol === 'https:';
+  var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null;
+  function send(m) {
+    if (!MOTION) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); return; }
+    if (m.t === 'in') outQ = outQ.filter(function (x) { return x.t !== 'in'; }); // (걷기는 최신 것만)
+    outQ.push(m); flush();
+  }
+  function flush() {
+    if (inflight || !outQ.length) return;
+    var ms = outQ.splice(0, 32); inflight = true;
+    fetch('/send', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ c: cid, ms: ms }), cache: 'no-store' })
+      .catch(function () { /* 다음에 다시 */ }).then(function () { inflight = false; if (outQ.length) flush(); });
+  }
+  function onOpen() { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
   function connect() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onopen = function () { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); };
-    ws.onmessage = function (ev) {
-      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (MOTION) {
+      es = new EventSource('/events?c=' + cid);
+      es.onopen = onOpen;
+      es.onmessage = function (ev) { onMsg(ev.data); };
+      es.onerror = function () { $('net').classList.add('on'); }; // (EventSource가 알아서 다시 붙음 → 붙으면 onopen에서 다시 hello)
+      return;
+    }
+    ws = new WebSocket('ws://' + location.host + '/ws');
+    ws.onopen = onOpen;
+    ws.onmessage = function (ev) { onMsg(ev.data); };
+    ws.onclose = function () { $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
+  }
+  function onMsg(data) {
+    {
+      var m; try { m = JSON.parse(data); } catch (e) { return; }
       if (m.t === 'you') {
         if (m.id) { me = m; document.documentElement.style.setProperty('--me', m.color); }
         else { me = null; st = null; if (HUB && HUB.name && !hubTried) { hubTried = true; $('name').value = HUB.name; join(); } }
@@ -156,13 +223,12 @@
       else if (m.t === 'fx') onFx(m.k);
       else if (m.t === 'acct') { if (m.ok && !me) $('join-sub').textContent = '계정 ' + m.id + '(으)로 들어가요'; }
       else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : m.code === 'acct_in_use' ? '이 계정으로 이미 다른 폰이 들어와 있어요' : '닉네임을 확인해 주세요'; }
-    };
-    ws.onclose = function () { $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
+    }
   }
   function join() {
     var n = $('name').value.trim(); if (!n) { $('msg').textContent = '닉네임을 써 주세요'; return; }
     store.set('fence_name', n); if (HUB && HUB.setName) HUB.setName(n);
-    send({ t: 'join', key: key, name: n });
+    send({ t: 'join', key: key, name: n, motion: MOTION });
   }
   $('go').onclick = function () { join(); if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); };
   $('leave').onclick = function () { send({ t: 'leave' }); };
@@ -170,9 +236,63 @@
   $('cheerR').onclick = function () { send({ t: 'cheer', side: 'R' }); vibe(10); };
   connect();
 
-  function show(id) { ['scr-join', 'scr-wait', 'scr-ctl'].forEach(function (s) { $(s).classList.toggle('on', s === id); }); }
+  // ---------- 모드 바꾸기 (터치 ↔ 휘두르기). 주소가 달라서(http/https) 열쇠 · 표 · 닉네임을 주소 뒤에 실어 보냄 ----------
+  var info = null;
+  fetch('/api/info').then(function (r) { return r.json(); }).then(function (j) { info = j; render(); }).catch(function () {});
+  function modeUrl() {
+    var to = MOTION ? info && info.touch : info && info.motion; if (!to) return null;
+    var n = (me && me.name) || $('name').value.trim();
+    return to + '#key=' + encodeURIComponent(key) + (HUB && HUB.token ? '&hub=' + encodeURIComponent(HUB.token) : '') + (n ? '&name=' + encodeURIComponent(n) + '&nm=' + encodeURIComponent(n) : '');
+  }
+  [].forEach.call(document.querySelectorAll('.modeBtn'), function (b) { b.onclick = function () { var u = modeUrl(); if (u) location.href = u; }; });
+  function paintMode() {
+    var u = info && (MOTION ? info.touch : info.motion);
+    [].forEach.call(document.querySelectorAll('.modeBtn'), function (b) {
+      b.hidden = !u || (st && st.side && st.phase !== 'lobby');
+      b.innerHTML = MOTION ? '👆 터치 모드로 바꾸기' : '📱 폰 휘두르기 모드로 바꾸기<small>폰을 칼처럼 직접 휘둘러요 · 처음 한 번 "안전하지 않음 → 계속"</small>';
+    });
+    [].forEach.call(document.querySelectorAll('.sensorBtn'), function (b) { b.hidden = !MOTION || (fm && fm.on()); });
+  }
+
+  // ---------- 휘두르기 모드: 센서 ----------
+  var fm = null, chg = false, chgAt = 0, padId = null, padY = 0, lastTxtT = 0;
+  function mlast(t, c) { var el = $('mlast'); el.textContent = t; el.style.color = c || '#fff'; clearTimeout(lastTxtT); lastTxtT = setTimeout(function () { el.textContent = ''; }, 700); }
+  if (MOTION && window.FenceMotion) {
+    fm = FenceMotion.create({
+      onThrust: function (pk) {
+        if (chg) { send({ t: 'act', a: 'release' }); var ok = Date.now() - chgAt >= 450; endChg(); mlast(ok ? '강한 찌르기!' : '덜 모았어요', ok ? 'var(--gold)' : '#9a9fb3'); }
+        else { send({ t: 'act', a: 'lunge' }); mlast('찌르기'); }
+        vibe(15);
+      },
+      onParry: function () { send({ t: 'act', a: 'parry' }); mlast('막기', '#c9d4ff'); vibe(10); },
+      onLine: function (l) { line = l; send({ t: 'act', a: 'line', v: l }); paintLines(); vibe(6); }
+    });
+    [].forEach.call(document.querySelectorAll('.sensorBtn'), function (b) {
+      b.onclick = function () {
+        fm.enable().then(function () { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); render(); })
+          .catch(function (e) { $('msg').textContent = e && e.message === 'denied' ? '센서를 허용하지 않았어요. 사파리를 완전히 닫았다가 다시 들어와서 "허용"을 눌러 주세요' : '이 폰은 움직임 센서를 쓸 수 없어요'; toast('센서를 못 켰어요', '#ff3d5a', 1500); });
+      };
+    });
+    var pad = $('pad'), cb = $('chgb');
+    pad.addEventListener('pointerdown', function (e) { e.preventDefault(); if (padId !== null) return; padId = e.pointerId; padY = e.clientY; try { pad.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ } });
+    pad.addEventListener('pointermove', function (e) {
+      if (e.pointerId !== padId) return;
+      var dy = padY - e.clientY, fwd = dy > 12 ? 1 : dy < -12 ? -1 : 0;
+      pad.classList.toggle('fwd', fwd > 0); pad.classList.toggle('back', fwd < 0);
+      setMv(fwd * face); // (앞 = 상대 쪽. 큰 화면 기준 방향으로 바꿔서 보냄)
+    });
+    var padEnd = function (e) { if (e.pointerId !== padId) return; padId = null; pad.classList.remove('fwd', 'back'); setMv(0); };
+    pad.addEventListener('pointerup', padEnd); pad.addEventListener('pointercancel', padEnd);
+    cb.addEventListener('pointerdown', function (e) { e.preventDefault(); if (chg) return; chg = true; chgAt = Date.now(); cb.classList.add('on'); send({ t: 'act', a: 'charge' }); setTimeout(function () { if (chg && Date.now() - chgAt >= 440) { cb.classList.add('ready'); vibe(15); } }, 460); });
+    var cbEnd = function () { if (!chg) return; send({ t: 'act', a: 'cancel' }); endChg(); };
+    cb.addEventListener('pointerup', cbEnd); cb.addEventListener('pointercancel', cbEnd);
+  }
+  function endChg() { chg = false; $('chgb').classList.remove('on', 'ready'); }
+
+  function show(id) { ['scr-join', 'scr-wait', 'scr-ctl', 'scr-mot'].forEach(function (s) { $(s).classList.toggle('on', s === id); }); }
   var line = 1, face = 1;
   function render() {
+    paintMode();
     if (!me) return show('scr-join');
     $('myname').textContent = me.name; $('mydot').style.background = me.color;
     if (!st) return show('scr-wait');
@@ -183,6 +303,13 @@
       var Lp = st.side === 'L' ? a : b, Rp = st.side === 'L' ? b : a;
       var top = $('top'); top.textContent = '';
       [[Lp[0], 'nm', Lp[2]], [Lp[1], 'sc', Lp[2]], [':', '', '#9a9fb3'], [Rp[1], 'sc', Rp[2]], [Rp[0], 'nm', Rp[2]]].forEach(function (x) { var s = document.createElement('span'); s.className = x[1]; s.textContent = x[0]; s.style.color = x[2]; top.appendChild(s); });
+      if (MOTION) {
+        $('mtop').innerHTML = top.innerHTML;
+        $('mstate').textContent = st.phase === 'ready' ? '준비…' : st.phase === 'over' ? (st.last ? st.last.name + ' 승리!' : '') : '';
+        if (fm) fm.setLine(line);
+        paintLines();
+        return show('scr-mot');
+      }
       $('arrows').innerHTML = face > 0 ? '<span>◀ 뒤로</span><span>앞으로 ▶</span>' : '<span>◀ 앞으로</span><span>뒤로 ▶</span>';
       $('rtxt').innerHTML = face > 0 ? '◀ 쓸면 막기' : '쓸면 막기 ▶';
       $('state').textContent = st.phase === 'ready' ? '준비…' : st.phase === 'touch' ? '' : st.phase === 'over' ? (st.last ? st.last.name + ' 승리!' : '') : '';
@@ -199,7 +326,7 @@
     $('cheers').style.display = F && st.phase !== 'lobby' ? '' : 'none';
     if (F) ['L', 'R'].forEach(function (s, i) { var b = $('cheer' + s); b.style.background = F[i].color; b.querySelector('span').textContent = F[i].name + ' ' + F[i].score; });
   }
-  function paintLines() { var d = $('lines').children; for (var i = 0; i < 3; i++) d[i].classList.toggle('on', i === line); }
+  function paintLines() { ['lines', 'mline'].forEach(function (id) { var d = $(id).children; for (var i = 0; i < 3; i++) d[i].classList.toggle('on', i === line); }); }
 
   // ---------- 왼쪽: 떠 있는 스틱 (앞뒤만) ----------
   var stickId = null, sx = 0, sy = 0, mv = 0, mvAt = 0;

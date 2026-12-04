@@ -10,8 +10,8 @@ if ! command -v node >/dev/null 2>&1; then
   read -n 1 -s -r -p "  아무 키나 누르면 닫혀요"
   exit 1
 fi
-if [ ! -d node_modules ]; then
-  echo "  처음 실행이라 필요한 파일을 설치하는 중이에요..."
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  echo "  처음 실행이거나 필요한 부품이 바뀌어서 필요한 파일을 설치하는 중이에요..."
   npm install --omit=dev || exit 1
 fi
 node server.js
