@@ -389,7 +389,26 @@ function phoneState(p) {
 }
 
 // ---------- 메시지 ----------
+// ---------- WebRTC (휘두르기 모드: 폰 ↔ 큰 화면 브라우저 직접 연결) ----------
+// 큰 화면 브라우저와 서버는 같은 컴퓨터라, 폰 → (WebRTC) → 큰 화면 → (같은 컴퓨터 웹소켓) → 서버로 와도 덧붙는 시간은 거의 없음.
+// 서버는 연결 준비 신호만 중계하고, 큰 화면이 넘겨준 입력(찌르기 · 막기 · 걷기)을 그 폰이 보낸 것으로 처리함.
+const rtcConns = new Map(); // rid → 폰 연결
+const activeHost = () => { let a = null; for (const h of hosts) a = h; return a; };
+const cleanIp = (a) => String(a || '').replace(/^::ffff:/, '');
+// 브라우저는 자기 주소를 'xxxx.local' 이름으로 숨기는데, 와이파이가 그 이름 찾기를 막으면 연결이 안 됨 → 서버가 아는 실제 주소로 바꿔 넣음 (swing-party 방식)
+const MDNS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local/gi;
+function rewrite(data, ip) {
+  if (!ip || !data || typeof data !== 'object') return data;
+  const out = Object.assign({}, data);
+  if (typeof out.sdp === 'string') out.sdp = out.sdp.replace(MDNS, ip);
+  if (out.candidate && typeof out.candidate === 'object' && typeof out.candidate.candidate === 'string') out.candidate = Object.assign({}, out.candidate, { candidate: out.candidate.candidate.replace(MDNS, ip) });
+  return out;
+}
+const RELAY_OK = new Set(['act', 'in', 'cheer']);
+
 function onHost(ws, m) {
+  if (m.t === 'sig') { const c = rtcConns.get(m.rid); if (c && m.data && typeof m.data === 'object') send(c, { t: 'sig', data: rewrite(m.data, cleanIp(c.localAddr)) }); return; }
+  if (m.t === 'relay') { const c = rtcConns.get(m.rid); if (c && m.m && typeof m.m === 'object' && RELAY_OK.has(m.m.t)) { if (process.env.RTC_DEBUG) console.log('  relay', m.m.t, m.m.a || ''); onPhone(c, m.m); } return; }
   if (m.t === 'start') { if (phase === 'lobby' && order.length >= 2) { if ([3, 5, 7].includes(m.target)) target = m.target; startBout(); } return; }
   if (m.t === 'target') { if ([3, 5, 7].includes(m.v) && phase === 'lobby') { target = m.v; pushAll(); } return; }
   if (m.t === 'stop') { bout = null; phase = 'lobby'; lastWin = null; pushAll(); return; }
@@ -424,6 +443,11 @@ function onPhone(ws, m) {
       console.log(`  + ${name}`);
     } else p.name = name;
     attach(ws, p); return;
+  }
+  if (m.t === 'sig') { // 폰 → 큰 화면 (연결 준비)
+    if (!ws.rid) { ws.rid = Math.random().toString(36).slice(2, 12); rtcConns.set(ws.rid, ws); }
+    const h = activeHost(); if (h && m.data && typeof m.data === 'object') send(h, { t: 'sig', rid: ws.rid, data: rewrite(m.data, cleanIp(ws.ip)) });
+    return;
   }
   const p = ws.player; if (!p) return;
   const f = bout && (bout.L.id === p.id ? bout.L : bout.R.id === p.id ? bout.R : null);
@@ -475,7 +499,7 @@ function sseOpen(req, res, cid) {
   try { req.socket.setNoDelay(true); } catch { /* 무시 */ }
   res.write('retry: 800\n\n');
   const conn = {
-    sse: true, readyState: 1, local: false, player: null, role: null, acct: null,
+    sse: true, readyState: 1, local: false, ip: req.socket.remoteAddress, localAddr: req.socket.localAddress, player: null, role: null, acct: null,
     send(s) { if (conn.readyState === 1) try { res.write('data: ' + s + '\n\n'); } catch { /* 끊김 */ } },
     close() { if (conn.readyState !== 1) return; conn.readyState = 3; try { res.end(); } catch { /* 무시 */ } },
   };
@@ -555,6 +579,7 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', onWsConn);
 function onWsConn(ws, req) {
+  ws.ip = req.socket.remoteAddress; ws.localAddr = req.socket.localAddress;
   ws.secure = !!req.socket.encrypted; // (HTTPS 쪽 wss로 붙은 폰 = 휘두르기 모드, 안드로이드 등)
   ws.local = isLocal(req.socket.remoteAddress); ws.isAlive = true; ws.player = null; ws.role = null; ws.acct = null;
   try { req.socket.setNoDelay(true); } catch { /* 무시 */ }
@@ -563,7 +588,7 @@ function onWsConn(ws, req) {
   ws.on('message', (raw) => {
     let m; try { m = JSON.parse(String(raw)); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
-    if (m.t === 'host') { if (!ws.local) return send(ws, { t: 'error', code: 'host_local_only' }); ws.role = 'host'; hosts.add(ws); return send(ws, hostSnap()); }
+    if (m.t === 'host') { if (!ws.local) return send(ws, { t: 'error', code: 'host_local_only' }); ws.role = 'host'; hosts.add(ws); send(ws, hostSnap()); for (const c of rtcConns.values()) send(c, { t: 'rtc_reset' }); return; } // (큰 화면이 새로 열리면 폰들이 WebRTC를 다시 붙음)
     if (ws.role === 'host') return onHost(ws, m);
     onPhone(ws, m);
   });
@@ -571,7 +596,10 @@ function onWsConn(ws, req) {
 }
 function onClose(ws) {
   {
+    if (ws.rid && rtcConns.get(ws.rid) === ws) { rtcConns.delete(ws.rid); const h = activeHost(); if (h) send(h, { t: 'rtcbye', rid: ws.rid }); }
+    const wasActive = ws.role === 'host' && ws === activeHost();
     hosts.delete(ws);
+    if (wasActive) for (const c of rtcConns.values()) send(c, { t: 'rtc_reset' });
     const p = ws.player;
     if (p && p.ws === ws) {
       p.ws = null; p.up = false; p.lostAt = Date.now();

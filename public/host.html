@@ -124,10 +124,35 @@ const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
 function connect() {
   ws = new WebSocket('ws://' + location.host + '/ws');
   ws.onopen = () => { retry = 0; send({ t: 'host' }); };
-  ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.t === 'snap') onSnap(m); else if (m.t === 'fx') onFx(m); };
+  ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.t === 'snap') onSnap(m); else if (m.t === 'fx') onFx(m); else if (m.t === 'sig') onSig(m.rid, m.data || {}).catch(() => {}); else if (m.t === 'rtcbye') rtcDrop(m.rid); };
   ws.onclose = () => { retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
 }
 connect();
+// ---------- WebRTC: 휘두르기 모드 폰과 직접 연결 ----------
+// 폰이 보낸 입력을 받아 같은 컴퓨터의 서버로 그대로 넘김 (판정은 서버가 함). 폰의 시계 맞추기(ping)는 여기서 바로 답함.
+const rtc = new Map(); // rid → { pc, ready }
+function rtcDrop(rid) { const R = rtc.get(rid); if (!R) return; try { R.pc.close(); } catch { /* 무시 */ } rtc.delete(rid); }
+async function onSig(rid, data) {
+  if (data.type === 'offer') {
+    rtcDrop(rid);
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    let ok; const R = { pc, ready: new Promise((r) => { ok = r; }) }; rtc.set(rid, R);
+    pc.onicecandidate = (e) => { if (e.candidate) send({ t: 'sig', rid, data: { candidate: e.candidate.toJSON() } }); };
+    pc.ondatachannel = (e) => {
+      const ch = e.channel;
+      ch.onmessage = (ev) => {
+        let m; try { m = JSON.parse(ev.data); } catch { return; }
+        if (m.t === 'ping') { try { ch.send(JSON.stringify({ t: 'pong', k: m.k })); } catch { /* 무시 */ } return; }
+        send({ t: 'relay', rid, m });
+      };
+    };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') { if (rtc.get(rid) === R) rtc.delete(rid); } };
+    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    ok();
+    const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+    send({ t: 'sig', rid, data: { type: 'answer', sdp: pc.localDescription.sdp } });
+  } else if (data.candidate) { const R = rtc.get(rid); if (R) R.ready.then(() => R.pc.addIceCandidate(data.candidate)).catch(() => {}); }
+}
 fetch('/api/info').then((r) => r.json()).then((j) => { $('url').textContent = j.url; $('qr').src = '/qr.svg?u=' + encodeURIComponent(j.url); }).catch(() => {});
 
 // ---------- 대기실 버튼 ----------

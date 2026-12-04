@@ -134,6 +134,7 @@
     <div class="mlast" id="mlast"></div>
     <div class="mline" id="mline"><div>위</div><div>가운데</div><div>아래</div></div>
     <div id="mstate" style="color:var(--gold);font-weight:800"></div>
+    <div id="mnet" style="font-size:12px;color:var(--dim)"></div>
     <button class="big sensor sensorBtn" hidden>📱 센서 켜기</button>
     <p class="mhint">폰을 <b>세로로 칼처럼</b> 쥐고 윗쪽을 큰 화면 쪽으로<br><b>앞으로 쭉</b> 찌르기 · <b>손목 휙</b> 막기 · <b>폰 기울이기</b> 칼 높이</p>
   </div>
@@ -189,6 +190,11 @@
   // 휘두르기 모드도 먼저 wss를 해 보고(안드로이드는 됨 → 제일 빠름), 1.5초 안에 안 열리면(아이폰) SSE + POST로 바꿈
   var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null, useSse = MOTION && /[?&]sse=1/.test(location.search), wsWorked = false; // (?sse=1: 시험용으로 SSE 강제)
   function send(m) {
+    // 휘두르기 모드: WebRTC가 열려 있으면 찌르기 · 막기 · 걷기는 그쪽으로 (가장 빠름)
+    if (dc && dc.readyState === 'open' && (m.t === 'act' || m.t === 'in' || m.t === 'cheer')) { try { dc.send(JSON.stringify(m)); return; } catch (e) { /* 아래로 */ } }
+    sendMain(m);
+  }
+  function sendMain(m) {
     if (!useSse) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); return; }
     // 찌르기 · 막기 같은 동작은 앞 요청이 끝나길 기다리지 않고 바로 따로 보냄 (가장 빠르게)
     if (m.t === 'act' || m.t === 'cheer') { post([m]); return; }
@@ -204,7 +210,35 @@
     var ms = outQ.splice(0, 32); inflight = true;
     post(ms, function () { inflight = false; if (outQ.length) flush(); });
   }
-  function onOpen() { window.__net = useSse ? 'sse' : MOTION ? 'wss' : 'ws'; retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
+  // ---------- WebRTC (휘두르기 모드): 폰 → 큰 화면 브라우저 직접. 연결 준비 신호만 서버를 거침 ----------
+  // 순서는 안 맞추되(ordered:false) 꼭 도착하게: 와이파이에서 패킷 하나가 늦어도 뒤의 입력이 밀리지 않음
+  var pc = null, dc = null, rtcTimer = 0, rtt = 0, rtcFails = 0, pingT = 0;
+  function netName() { return dc && dc.readyState === 'open' ? 'WebRTC' : useSse ? 'HTTPS 요청' : MOTION ? '웹소켓(wss)' : '웹소켓'; }
+  function paintNet() { window.__net = netName(); var el = $('mnet'); if (el) el.textContent = '통로: ' + netName() + (rtt && dc && dc.readyState === 'open' ? ' · 왕복 ' + rtt + 'ms' : ''); }
+  function stopRtc() { clearTimeout(rtcTimer); clearInterval(pingT); if (pc) try { pc.close(); } catch (e) { /* 무시 */ } pc = null; dc = null; paintNet(); }
+  function startRtc() {
+    if (!MOTION || typeof RTCPeerConnection !== 'function') return;
+    stopRtc();
+    var p = pc = new RTCPeerConnection({ iceServers: [] }), ch = dc = p.createDataChannel('e', { ordered: false });
+    var ok; p.__ready = new Promise(function (r) { ok = r; }); p.__ok = ok;
+    p.onicecandidate = function (e) { if (e.candidate && pc === p) sendMain({ t: 'sig', data: { candidate: e.candidate.toJSON() } }); };
+    ch.onopen = function () {
+      clearTimeout(rtcTimer); rtcFails = 0; paintNet();
+      clearInterval(pingT); pingT = setInterval(function () { if (ch.readyState === 'open') try { ch.send(JSON.stringify({ t: 'ping', k: performance.now() })); } catch (e) { /* 무시 */ } }, 2000);
+    };
+    ch.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m.t === 'pong') { rtt = Math.round(performance.now() - m.k); paintNet(); } };
+    ch.onclose = function () { if (dc !== ch) return; dc = null; paintNet(); rtcTimer = setTimeout(startRtc, 3000); };
+    p.createOffer().then(function (o) { return p.setLocalDescription(o); }).then(function () { if (pc === p) sendMain({ t: 'sig', data: { type: 'offer', sdp: p.localDescription.sdp } }); }).catch(function () {});
+    // 6초 안에 안 열리면 지금 통로 그대로 쓰고, 점점 늦게 다시 시도
+    rtcTimer = setTimeout(function () { if (pc === p && !(dc && dc.readyState === 'open')) { rtcFails++; stopRtc(); rtcTimer = setTimeout(startRtc, Math.min(60000, 5000 * rtcFails)); } }, 6000);
+  }
+  function onSig(data) {
+    var p = pc; if (!p || !data) return;
+    if (data.type === 'answer') p.setRemoteDescription({ type: 'answer', sdp: data.sdp }).then(function () { p.__ok(); }).catch(function () {});
+    else if (data.candidate) p.__ready.then(function () { return p.addIceCandidate(data.candidate); }).catch(function () {});
+  }
+
+  function onOpen() { paintNet(); if (MOTION) setTimeout(function () { if (!(dc && dc.readyState === 'open')) startRtc(); }, 300); retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
   function connect() {
     if (useSse) {
       es = new EventSource('/events?c=' + cid);
@@ -233,6 +267,8 @@
         render();
       } else if (m.t === 'me') { var was = st; st = m; if (was && was.phase !== 'fight' && m.phase === 'fight' && m.side) vibe(40); render(); }
       else if (m.t === 'fx') onFx(m.k);
+      else if (m.t === 'sig') onSig(m.data);
+      else if (m.t === 'rtc_reset') { if (MOTION) setTimeout(startRtc, 200 + Math.random() * 400); }
       else if (m.t === 'acct') { if (m.ok && !me) $('join-sub').textContent = '계정 ' + m.id + '(으)로 들어가요'; }
       else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : m.code === 'acct_in_use' ? '이 계정으로 이미 다른 폰이 들어와 있어요' : '닉네임을 확인해 주세요'; }
     }
