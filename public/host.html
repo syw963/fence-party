@@ -9,7 +9,7 @@
     --font: ui-rounded, "SF Pro Rounded", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--font); user-select: none; }
-  canvas { display: block; position: fixed; inset: 0; }
+  canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; } /* (없으면 레티나 화면에서 캔버스가 2배로 커져 오른쪽 아래가 잘림) */
   .hud { position: fixed; inset: 0; pointer-events: none; }
   .hud button, .hud .lobby, .hud .lobby * { pointer-events: auto; }
 
