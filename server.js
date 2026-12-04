@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { exec } = require('child_process');
-const { WebSocketServer } = require('ws');
+const { WebSocketServer, WebSocket } = require('ws');
 const qrcode = require('qrcode-generator');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -114,7 +114,7 @@ function freeColor() { const used = new Set([...players.values()].map((p) => p.c
 
 // ---------- 펜서 ----------
 function fencer(p, side) {
-  return { id: p.id, p, side, face: side === 'L' ? 1 : -1, x: side === 'L' ? -START_X : START_X, mv: 0, line: 1, st: 'idle', stT: 0, stEnd: 0, atk: null, parryAt: -1e9, ripUntil: -1e9, chgAt: 0, score: 0 };
+  return { id: p.id, p, side, face: side === 'L' ? 1 : -1, x: side === 'L' ? -START_X : START_X, mv: 0, line: 1, aim: null, st: 'idle', stT: 0, stEnd: 0, atk: null, parryAt: -1e9, ripUntil: -1e9, chgAt: 0, score: 0 };
 }
 function setSt(f, st, dur) { f.st = st; f.stT = simT; f.stEnd = dur ? simT + dur : 0; }
 function other(f) { return bout && (f === bout.L ? bout.R : bout.L); }
@@ -131,7 +131,7 @@ function extK(f) {
 const tipX = (f) => f.x + f.face * (REACH0 + extK(f) * ATK[f.atk ? f.atk.type : 'lunge'].ext);
 
 function startAttack(f, type) {
-  f.atk = { type, contactAt: 0, done: false, hold: false, prevK: 0 };
+  f.atk = { type, line: f.line, contactAt: 0, done: false, hold: false, prevK: 0 }; // (찌르는 높이는 시작할 때 정해짐)
   setSt(f, 'atk');
   fxAll({ k: type === 'heavy' ? 'heavy' : 'swing', side: f.side });
 }
@@ -206,12 +206,12 @@ function step(dt) {
 function parryOk(d, contactAt) { return d.parryAt >= contactAt - PARRY_WIN && d.parryAt <= contactAt + PARRY_LATE; }
 
 function resolve(a) {
-  const d = other(a), type = a.atk.type;
+  const d = other(a), type = a.atk.type, al = a.atk.line;
   a.atk.done = true; a.atk.hold = false;
   const parried = parryOk(d, a.atk.contactAt);
   if (type === 'heavy') {
     // 강한 찌르기는 막기 · 같은 높이 칼로 못 막음 (가드 브레이크). 대신 늦고, 빗나가면 빈틈이 큼
-    const guarded = parried || (d.line === a.line && (d.st === 'idle' || d.st === 'parry'));
+    const guarded = parried || (d.line === al && (d.st === 'idle' || d.st === 'parry'));
     return point(a, guarded ? 'break' : 'heavy');
   }
   if (parried) {
@@ -222,10 +222,10 @@ function resolve(a) {
     fxTo(d, 'parry_ok'); fxTo(a, 'parried');
     return;
   }
-  if (d.line === a.line && (d.st === 'idle' || d.st === 'recoil')) {
+  if (d.line === al && (d.st === 'idle' || d.st === 'recoil')) {
     setSt(a, 'recoil', RECOIL_MS); a.atk = null;
     freezeUntil = Date.now() + HITSTOP_CLASH;
-    fxAll({ k: 'blocked', side: d.side, x: (a.x + d.x) / 2, line: a.line });
+    fxAll({ k: 'blocked', side: d.side, x: (a.x + d.x) / 2, line: al });
     fxTo(d, 'block_ok'); fxTo(a, 'blocked');
     return;
   }
@@ -240,7 +240,7 @@ function point(a, kind) {
   else {
     a.score++;
     const d = other(a);
-    fxAll({ k: 'touch', side: a.side, kind, x: d.x - d.face * BODY, line: a.line, score: [bout.L.score, bout.R.score] });
+    fxAll({ k: 'touch', side: a.side, kind, x: d.x - d.face * BODY, line: a.atk ? a.atk.line : a.line, score: [bout.L.score, bout.R.score] });
     fxTo(a, 'hit'); fxTo(d, kind === 'break' ? 'broken' : 'hurt');
   }
   pushAll();
@@ -353,7 +353,7 @@ function send(ws, m) { if (ws && ws.readyState === 1) ws.send(typeof m === 'stri
 function fxAll(m) { const s = JSON.stringify(Object.assign({ t: 'fx' }, m)); for (const ws of hosts) send(ws, s); }
 function fxTo(f, k) { if (f.p.ws) send(f.p.ws, { t: 'fx', k }); }
 function fv(f) {
-  return { id: f.id, name: f.p.name, color: f.p.color, side: f.side, score: f.score, x: Math.round(f.x * 1000) / 1000, st: f.st, e: Math.round(simT - f.stT), ext: Math.round(extK(f) * 100) / 100, type: f.atk ? f.atk.type : null, line: f.line, chg: f.st === 'charge' ? Math.min(1, (simT - f.chgAt) / CHARGE_MIN) : 0, rip: simT < f.ripUntil, mv: f.mv, motion: !!f.p.motion };
+  return { id: f.id, name: f.p.name, color: f.p.color, side: f.side, score: f.score, x: Math.round(f.x * 1000) / 1000, st: f.st, e: Math.round(simT - f.stT), ext: Math.round(extK(f) * 100) / 100, type: f.atk ? f.atk.type : null, line: f.line, aim: f.aim, chg: f.st === 'charge' ? Math.min(1, (simT - f.chgAt) / CHARGE_MIN) : 0, rip: simT < f.ripUntil, mv: f.mv, motion: !!f.p.motion };
 }
 function queueList() { return order.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up, wins: p.wins, streak: p.streak, acct: p.acct, rec: recOut(p.acct), motion: !!p.motion })); }
 function hostSnap() {
@@ -451,7 +451,14 @@ function onPhone(ws, m) {
   }
   const p = ws.player; if (!p) return;
   const f = bout && (bout.L.id === p.id ? bout.L : bout.R.id === p.id ? bout.R : null);
-  if (m.t === 'in') { if (f) { const v = Number(m.mv); f.mv = v > 0.3 ? 1 : v < -0.3 ? -1 : 0; } return; }
+  if (m.t === 'in') {
+    if (!f) return;
+    const v = Number(m.mv); f.mv = v > 0.3 ? 1 : v < -0.3 ? -1 : 0;
+    // 휘두르기 모드: 폰 기울기(도)를 그대로 받아 큰 화면 칼이 따라 움직임. 판정용 높이(l)는 폰이 3단계로 나눠서 같이 보냄
+    if (typeof m.aim === 'number' && isFinite(m.aim)) f.aim = Math.round(Math.max(-80, Math.min(80, m.aim)) * 10) / 10;
+    if ((m.l === 0 || m.l === 1 || m.l === 2) && f.line !== m.l) { f.line = m.l; pushAll(); }
+    return;
+  }
   if (m.t === 'act') { if (f && typeof m.a === 'string') { act(f, m.a, m.v); if (m.a === 'line') pushAll(); } return; }
   if (m.t === 'cheer') { const now = Date.now(); if (!f && now - (p.cheerAt || 0) > 350) { p.cheerAt = now; fxAll({ k: 'cheer', side: m.side === 'R' ? 'R' : 'L', color: p.color }); } return; }
   if (m.t === 'leave') {
@@ -651,3 +658,22 @@ function startHttps() {
   hs.on('listening', () => { httpsUp = true; console.log(`  휘두르기 모드 (폰)   : ${motionUrl()}  (처음 한 번 "안전하지 않음 → 계속")`); });
   hs.listen(HTTPS_PORT, '0.0.0.0');
 }
+
+// ---------- 허브 따라가기 (휘두르기 모드 폰용) ----------
+// 터치 모드 폰은 허브에 직접 붙어 있어서 허브가 다른 게임을 고르면 알아서 넘어감.
+// 휘두르기 모드 폰은 https 주소라 http 허브에 못 붙음 → 이 서버가 대신 허브에 붙어 있다가 '다른 게임으로' 소식을 그 폰들에 전해 줌.
+function hubLink() {
+  if (!HUB_PORT) return;
+  const me = process.env.HUB_GAME || 'fence';
+  let hw; try { hw = new WebSocket(`ws://127.0.0.1:${HUB_PORT}/ws`); } catch { setTimeout(hubLink, 3000); return; }
+  hw.on('open', () => { try { hw.send(JSON.stringify({ t: 'hi', role: 'gh', game: me })); } catch { /* 무시 */ } });
+  hw.on('message', (d) => {
+    let m; try { m = JSON.parse(d); } catch { return; }
+    if (m.t !== 'go' || m.game === me || !Number.isInteger(m.port)) return;
+    const s = JSON.stringify({ t: 'hubgo', port: m.port });
+    for (const c of [...sseConns.values(), ...(wssS ? wssS.clients : [])]) send(c, s);
+  });
+  hw.on('error', () => {});
+  hw.on('close', () => setTimeout(hubLink, 3000));
+}
+hubLink();

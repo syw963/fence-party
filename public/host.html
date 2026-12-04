@@ -85,7 +85,7 @@
     <b>왼쪽 엄지</b> 앞뒤로 걷기<br>
     <b>오른쪽 탭</b> 찌르기 · <b>꾹 눌렀다 떼기</b> 강한 찌르기 (막기 무시, 대신 느림)<br>
     <b>뒤로 쓸기</b> 막기(패리) → 막으면 반격 찬스 · <b>위/아래 쓸기</b> 칼 높이 (같은 높이면 그냥 막힘)<br>
-    📱 <b>휘두르기 모드</b>: 폰을 앞으로 쭉 = 찌르기 · 손목 휙 = 막기 · 기울이기 = 칼 높이
+    📱 <b>휘두르기 모드</b>: 폰을 앞으로 쭉 = 찌르기 · 손목 휙 = 막기 · 기울이면 칼이 따라 움직임 · 엄지 판 = 걷기
   </div>
   <div id="queue"><h3>다음 차례</h3><div id="qnext"></div></div>
   <button class="btn" id="stop">대기실로</button>
@@ -312,7 +312,10 @@ function pose(F, f, dt, t) {
   F.root.position.x = F.x; F.root.scale.x = face;
   const ext = f.ext || 0;
   let lunge = f.st === 'atk' ? ext : 0;
-  let pull = 0, pitch = LINE_PITCH[f.line] ?? 0, wob = 0, lean = 0, armLen = 0.36 + ext * (ATK_EXT[f.type] || 0.45);
+  // 휘두르기 모드 폰은 기울기(도)를 그대로 보내 옴 → 칼이 폰을 따라 자유롭게 움직임 (판정은 3단계 높이로)
+  const want = f.aim != null ? Math.max(-0.6, Math.min(0.6, f.aim * 0.8 * Math.PI / 180)) : (LINE_PITCH[f.line] ?? 0);
+  F.aimP = F.aimP == null ? want : F.aimP + (want - F.aimP) * (1 - Math.exp(-dt * 30));
+  let pull = 0, pitch = F.aimP, wob = 0, lean = 0, armLen = 0.36 + ext * (ATK_EXT[f.type] || 0.45);
   if (f.st === 'atk' && f.type === 'heavy' && ext === 0) pull = 1;
   if (f.st === 'charge') { pull = 0.4 + f.chg * 0.6; lean = -0.12 * f.chg; }
   if (f.st === 'parry') { const k = Math.min(1, f.e / 150); pitch += Math.sin(k * Math.PI) * 0.9; }
