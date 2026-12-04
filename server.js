@@ -437,7 +437,7 @@ function onPhone(ws, m) {
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { try { p.ws.close(); } catch { /* 무시 */ } }
-  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = !!ws.sse; // (HTTPS로 붙은 폰 = 휘두르기 모드)
+  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = !!(ws.sse || ws.secure); // (HTTPS로 붙은 폰 = 휘두르기 모드)
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
   pushAll();
@@ -447,7 +447,7 @@ function attach(ws, p) {
 // 인증서는 이 컴퓨터가 직접 만들어 data/cert.json에 둠 (폰에서 처음 한 번 '계속'). 노트북 주소가 바뀌면 새로 만듦.
 // 아이폰 사파리는 이런 인증서로는 웹소켓(wss)을 못 써서, HTTPS 폰은 서버 → 폰 SSE, 폰 → 서버 POST로 주고받음.
 let HTTPS_PORT = Number(process.env.HTTPS_PORT) || 0; // 0이면 PORT+100
-let httpsUp = false;
+let httpsUp = false, wssS = null;
 const motionUrl = () => (httpsUp ? `https://${lanHost()}:${HTTPS_PORT}/` : null);
 function lanHost() { const lan = lanAddresses(); return process.env.HOST_IP || (lan[0] && lan[0].address) || 'localhost'; }
 function loadCert() {
@@ -553,7 +553,9 @@ function route(req, res, p, plain) {
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
-wss.on('connection', (ws, req) => {
+wss.on('connection', onWsConn);
+function onWsConn(ws, req) {
+  ws.secure = !!req.socket.encrypted; // (HTTPS 쪽 wss로 붙은 폰 = 휘두르기 모드, 안드로이드 등)
   ws.local = isLocal(req.socket.remoteAddress); ws.isAlive = true; ws.player = null; ws.role = null; ws.acct = null;
   try { req.socket.setNoDelay(true); } catch { /* 무시 */ }
   ws.on('pong', () => { ws.isAlive = true; });
@@ -566,7 +568,7 @@ wss.on('connection', (ws, req) => {
     onPhone(ws, m);
   });
   ws.on('close', () => onClose(ws));
-});
+}
 function onClose(ws) {
   {
     hosts.delete(ws);
@@ -584,7 +586,8 @@ function onClose(ws) {
     }
   }
 }
-setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; try { ws.ping(); } catch { /* 무시 */ } } }, 5000).unref();
+const wsAll = () => [...wss.clients, ...(wssS ? wssS.clients : [])];
+setInterval(() => { for (const ws of wsAll()) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; try { ws.ping(); } catch { /* 무시 */ } } }, 5000).unref();
 
 // ---------- 시작 ----------
 let tries = 0;
@@ -611,6 +614,9 @@ function startHttps() {
   if (!cert) { console.log('  (휘두르기 모드 꺼짐: 이 폴더에서 npm install 을 한 번 해 주세요)'); return; }
   if (!HTTPS_PORT) HTTPS_PORT = port + 100;
   const hs = https.createServer({ key: cert.key, cert: cert.cert }, httpsHandler);
+  // 안드로이드 크롬은 인증서를 한 번 '계속'하면 wss(웹소켓)가 돼서 가장 빠른 길로 붙음. 아이폰은 안 돼서 폰이 SSE + POST로 바꿈
+  wssS = new WebSocketServer({ server: hs, path: '/ws', maxPayload: 8 * 1024 });
+  wssS.on('error', () => {}); wssS.on('connection', onWsConn);
   hs.keepAliveTimeout = 65000;
   let n = 0;
   hs.on('error', (e) => { if (e.code === 'EADDRINUSE' && n++ < 10) { HTTPS_PORT++; hs.listen(HTTPS_PORT, '0.0.0.0'); } else console.log('  휘두르기 모드용 HTTPS를 못 켰어요: ' + e.message); });

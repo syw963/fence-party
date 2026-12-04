@@ -11,6 +11,7 @@
     PUSH_START: 6,      // +y 가속이 이보다 크면 '미는 중'으로 봄 (m/s²)
     THRUST_A: 15,       // 찌르기로 치는 최소 +y 가속
     PUSH_MAX_R: 350,    // 미는 동안 회전이 이보다 크면 찌르기 아님
+    FIRE_DROP: 0.8,     // 미는 힘이 최고점에서 이만큼(80%)으로 꺾이면 바로 찌르기로 보냄 (빨리 보내려고 최고점 바로 뒤)
     PUSH_MAX_MS: 350,   // 이보다 오래 밀면 찌르기 아님 (그냥 팔 움직임)
     PARRY_R: 650,       // 막기로 치는 회전 속도 (°/s)
     COOL_MS: 300,       // 동작 하나 뒤 쉬는 시간 (찌른 뒤 멈추며 손목이 튀는 걸 막기로 잘못 보지 않게)
@@ -43,7 +44,7 @@
       if (push) {
         push.peak = Math.max(push.peak, ay); push.rMax = Math.max(push.rMax, R);
         if (push.rMax >= cfg.PUSH_MAX_R || t - push.t > cfg.PUSH_MAX_MS) push = null;
-        else if (push.peak >= cfg.THRUST_A && ay < push.peak * 0.55) { var pk = push.peak; push = null; cool = t + cfg.COOL_MS; h.onThrust(pk); return; }
+        else if (push.peak >= cfg.THRUST_A && ay < push.peak * cfg.FIRE_DROP) { var pk = push.peak; push = null; cool = t + cfg.COOL_MS; h.onThrust(pk); return; }
       }
       // 막기
       if (R > cfg.PARRY_R && !(push && push.peak >= cfg.THRUST_A * 0.7)) { push = null; cool = t + cfg.COOL_MS; h.onParry(R); return; }

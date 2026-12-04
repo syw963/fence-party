@@ -186,31 +186,43 @@
   // ---------- 서버 ----------
   // 터치 모드(http): 웹소켓. 휘두르기 모드(https): 아이폰이 자체 인증서로 wss를 못 써서 서버 → 폰 SSE, 폰 → 서버 POST
   var MOTION = location.protocol === 'https:';
-  var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null;
+  // 휘두르기 모드도 먼저 wss를 해 보고(안드로이드는 됨 → 제일 빠름), 1.5초 안에 안 열리면(아이폰) SSE + POST로 바꿈
+  var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null, useSse = MOTION && /[?&]sse=1/.test(location.search), wsWorked = false; // (?sse=1: 시험용으로 SSE 강제)
   function send(m) {
-    if (!MOTION) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); return; }
+    if (!useSse) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); return; }
+    // 찌르기 · 막기 같은 동작은 앞 요청이 끝나길 기다리지 않고 바로 따로 보냄 (가장 빠르게)
+    if (m.t === 'act' || m.t === 'cheer') { post([m]); return; }
     if (m.t === 'in') outQ = outQ.filter(function (x) { return x.t !== 'in'; }); // (걷기는 최신 것만)
     outQ.push(m); flush();
+  }
+  function post(ms, done) {
+    fetch('/send', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ c: cid, ms: ms }), cache: 'no-store', keepalive: true })
+      .catch(function () { /* 무시 */ }).then(function () { if (done) done(); });
   }
   function flush() {
     if (inflight || !outQ.length) return;
     var ms = outQ.splice(0, 32); inflight = true;
-    fetch('/send', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ c: cid, ms: ms }), cache: 'no-store' })
-      .catch(function () { /* 다음에 다시 */ }).then(function () { inflight = false; if (outQ.length) flush(); });
+    post(ms, function () { inflight = false; if (outQ.length) flush(); });
   }
-  function onOpen() { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
+  function onOpen() { window.__net = useSse ? 'sse' : MOTION ? 'wss' : 'ws'; retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
   function connect() {
-    if (MOTION) {
+    if (useSse) {
       es = new EventSource('/events?c=' + cid);
       es.onopen = onOpen;
       es.onmessage = function (ev) { onMsg(ev.data); };
       es.onerror = function () { $('net').classList.add('on'); }; // (EventSource가 알아서 다시 붙음 → 붙으면 onopen에서 다시 hello)
       return;
     }
-    ws = new WebSocket('ws://' + location.host + '/ws');
-    ws.onopen = onOpen;
-    ws.onmessage = function (ev) { onMsg(ev.data); };
-    ws.onclose = function () { $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
+    var w; try { w = ws = new WebSocket((MOTION ? 'wss://' : 'ws://') + location.host + '/ws'); } catch (e) { if (MOTION) { useSse = true; return connect(); } return; }
+    var opened = false;
+    var giveUp = MOTION && !wsWorked ? setTimeout(function () { if (!opened) { w.onclose = null; try { w.close(); } catch (e) { /* 무시 */ } useSse = true; connect(); } }, 1500) : 0;
+    w.onopen = function () { opened = true; wsWorked = true; clearTimeout(giveUp); onOpen(); };
+    w.onmessage = function (ev) { onMsg(ev.data); };
+    w.onclose = function () {
+      clearTimeout(giveUp);
+      if (MOTION && !opened && !wsWorked) { useSse = true; return connect(); } // (아이폰: wss가 안 됨 → SSE + POST)
+      $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry);
+    };
   }
   function onMsg(data) {
     {
