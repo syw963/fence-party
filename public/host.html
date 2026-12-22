@@ -66,6 +66,8 @@
   #qlist .q { font-size: 1.3vw; }
   #stop { position: absolute; right: 1.6vw; top: 2vh; display: none; font-size: 1vw; padding: 1vh 1vw; background: rgba(44,48,66,.8); }
   #stop.on { display: block; }
+  #music { position: absolute; right: 1.6vw; top: 2vh; z-index: 2; font-size: 1vw; padding: 1vh 1vw; background: rgba(44,48,66,.8); }
+  #stop.on + #music { right: 8.6vw; }
   #flash { position: absolute; inset: 0; opacity: 0; transition: opacity .35s; }
   #flash.on { opacity: .35; transition: none; }
 </style>
@@ -88,7 +90,7 @@
     📱 <b>휘두르기 모드</b>: 폰을 앞으로 쭉 = 찌르기 · 손목 휙 = 막기 · 기울이면 칼이 따라 움직임 · 엄지 판 = 걷기
   </div>
   <div id="queue"><h3>다음 차례</h3><div id="qnext"></div></div>
-  <button class="btn" id="stop">대기실로</button>
+  <button class="btn" id="stop">대기실로</button><button class="btn" id="music" title="누를 때마다 보통 → 작게 → 꺼짐"></button>
   <div class="lobby on" id="lobby">
     <div>
       <h1>FENCE <span>PARTY</span></h1>
@@ -110,6 +112,7 @@
   </div>
 </div>
 <script src="/hub.js"></script>
+<script src="/bgm.js"></script><script src="/bgm-songs.js"></script><script src="/bgm-game.js"></script>
 <script type="module">
 import * as THREE from '/vendor/three.module.min.js';
 import { createSfx } from '/sfx.js';
@@ -117,6 +120,9 @@ const $ = (id) => document.getElementById(id);
 const sfx = createSfx();
 addEventListener('pointerdown', () => sfx.on());
 addEventListener('keydown', () => sfx.on());
+// 배경음악: 연주기 bgm.js · 악보 bgm-songs.js · 언제 무슨 곡인지 bgm-game.js. 큰 화면에서만 나옴 (폰마다 틀면 박자가 어긋나서)
+BGM.setup({ key: 'fp_bgm' }); BGM.button($('music'));
+BGM.auto(sfx.on); // 허브에서 넘어온 화면은 누르지 않아도 소리가 날 수 있음
 
 // ---------- 서버 ----------
 let ws = null, retry = 0, snap = null;
@@ -201,6 +207,7 @@ function onSnap(m) {
     $('target').textContent = m.target + '점 먼저';
     setFencers(m.bout);
   } else setFencers(null);
+  BgmGame.update({ phase: m.phase, a: m.bout ? m.bout.L.score : 0, b: m.bout ? m.bout.R.score : 0, goal: m.target });
   if (m.phase === 'ready' && prevPhase !== 'ready') { big('준비', '', '#fff', 900); sfx.ready(); }
 }
 
@@ -377,7 +384,7 @@ function onFx(m) {
   else if (m.k === 'blocked') { sfx.blocked(); burst(m.x, LINE_Y[m.line] ?? 1.4, '#ffffff', 18, 3); shake = Math.max(shake, 0.05); stopUntil = now + 60; big('막힘', '같은 높이', '#c9d4ff', 600); }
   else if (m.k === 'parried') { sfx.parried(); burst(m.x, 1.45, '#ffe680', 34, 4.5); shake = Math.max(shake, 0.1); stopUntil = now + 60; big('패리!', nameOf(m.side) + ' 반격 찬스', '#ffd23a', 800); }
   else if (m.k === 'touch') {
-    sfx.chargeOff(); sfx.touch(m.kind);
+    sfx.chargeOff(); sfx.touch(m.kind); BGM.duck(0.65, 0.7, 1);
     const c = colorOf(m.side);
     stopUntil = now + 100; shake = m.kind === 'heavy' || m.kind === 'break' ? 0.32 : 0.2;
     burst(m.x, LINE_Y[m.line] ?? 1.4, c, 40, 5); hitLight.color.set(c); hitLight.intensity = 30; hitLight.position.x = m.x;
@@ -385,10 +392,10 @@ function onFx(m) {
     const word = { lunge: '찌르기!', riposte: '반격!', heavy: '강한 찌르기!', break: '가드 브레이크!' }[m.kind] || '찌르기!';
     big(word, nameOf(m.side) + ' 1점', c, 1300);
   }
-  else if (m.k === 'double') { sfx.double(); burst(m.x, 1.45, '#ffffff', 24, 3); shake = 0.12; stopUntil = now + 100; big('동시 찌르기', '점수 없음', '#fff', 1200); }
+  else if (m.k === 'double') { sfx.double(); BGM.duck(0.5, 0.5, 0.8); burst(m.x, 1.45, '#ffffff', 24, 3); shake = 0.12; stopUntil = now + 100; big('동시 찌르기', '점수 없음', '#fff', 1200); }
   else if (m.k === 'go') { sfx.go(); big('시작!', '', '#fff', 600); }
   else if (m.k === 'over') {
-    sfx.win();
+    sfx.win(); BGM.duck(0.8, 0.8, 0.6);
     setTimeout(() => {
       const L = snap && snap.last;
       big((L ? L.name : nameOf(m.side)) + ' 승리!', L ? L.score.join(' : ') + (L.rest ? ' · 3연승! 쉬러 가요' : L.streak > 1 ? ' · ' + L.streak + '연승' : '') + (m.forfeit ? ' (상대 연결 끊김)' : '') : '', colorOf(m.side), 4000);

@@ -1,12 +1,13 @@
 // 효과음: 전부 웹 오디오로 직접 만듦 (소리 파일 없음). 브라우저 규칙 때문에 화면을 한 번 눌러야 소리가 켜짐.
 export function createSfx() {
   let ac = null, master = null, noiseBuf = null, chargeOsc = null;
-  function on() {
+  function on(c) { // c: 이미 켜져 있는 소리 장치(BGM.auto가 줌). 없으면 새로 만듦
     if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    ac = new AC(); master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+    ac = c instanceof AC ? c : new AC(); master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
     noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    if (window.BGM) window.BGM.start(ac); // 배경음악(bgm.js)도 같이 켬
   }
   const t0 = () => ac.currentTime;
   function tone(freq, dur, type, vol, at, slide) {
