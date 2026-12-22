@@ -295,7 +295,8 @@
     D.stop = (t, f) => { D.live = false; D.g.gain.cancelScheduledValues(t); D.g.gain.setValueAtTime(D.g.gain.value, t); D.g.gain.linearRampToValueAtTime(0, t + f); send.gain.setTargetAtTime(0, t, f / 3 + 0.01); D.gone = t + f + 0.1; };
     return D;
   }
-  function impulse(c, T) { const SR = 44100, n = Math.floor(T * SR), b = c.createBuffer(2, n, SR), R = rng(11); for (let k = 0; k < 2; k++) { const d = b.getChannelData(k); let l = 0; for (let i = 0; i < n; i++) { const u = i / n, x = (R() * 2 - 1) * E(-u * 6.2) * (i < 500 ? i / 500 : 1); l += (x - l) * (0.75 - 0.6 * u); d[i] = l; } } return b; }
+  // 울림(ConvolverNode)은 소리 장치와 속도가 똑같은 소리만 받음. 맥은 보통 48000이라 44100으로 고정하면 오류가 남
+  function impulse(c, T) { const SR = c.sampleRate, n = Math.floor(T * SR), b = c.createBuffer(2, n, SR), R = rng(11); for (let k = 0; k < 2; k++) { const d = b.getChannelData(k); let l = 0; for (let i = 0; i < n; i++) { const u = i / n, x = (R() * 2 - 1) * E(-u * 6.2) * (i < 500 ? i / 500 : 1); l += (x - l) * (0.75 - 0.6 * u); d[i] = l; } } return b; }
   function wire(c, dest, lite) { // 음악 묶음 → 먹먹하게 → 잠깐 줄이기 → 크기 → 스피커
     const w = { in: c.createGain(), lp: c.createBiquadFilter(), duck: c.createGain(), vol: c.createGain(), rev: null };
     w.lp.type = 'lowpass'; w.lp.frequency.value = 18000; w.lp.Q.value = 0.5;
@@ -325,7 +326,9 @@
     },
     start(c) {
       if (!c) return; if (c.state === 'suspended' && !document.hidden) { try { c.resume(); } catch (e) { /* 다음에 누를 때 */ } }
-      if (ctx) return; ctx = c; bus = wire(ctx, ctx.destination, O.lite); bus.vol.gain.value = volNow(); if (muf) bus.lp.frequency.value = 520;
+      if (ctx) return;
+      try { bus = wire(c, c.destination, O.lite); } catch (e) { console.warn('배경음악을 켤 수 없어요:', e); return; } // 음악이 안 나와도 게임 화면은 멈추지 않게
+      ctx = c; bus.vol.gain.value = volNow(); if (muf) bus.lp.frequency.value = 520;
       timer = setInterval(tick, 60);
     },
     auto(cb) {
