@@ -197,10 +197,23 @@
   if (MOTION) $('wait-note').innerHTML = '기다리는 동안 응원 버튼을 누르면 큰 화면 관중이 들썩여요.<br>내 차례가 되면 폰이 저절로 칼로 바뀌어요. <b>세로</b>로 칼처럼 쥐세요.';
   // 휘두르기 모드도 먼저 wss를 해 보고(안드로이드는 됨 → 제일 빠름), 1.5초 안에 안 열리면(아이폰) SSE + POST로 바꿈
   var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null, useSse = MOTION && /[?&]sse=1/.test(location.search), wsWorked = false; // (?sse=1: 시험용으로 SSE 강제)
+  // 길은 셋. ① 서버까지 바로 가는 빠른 길(허브의 PartyLink가 웹소켓과 같이 엶. 사라진 것은 건너뜀) ② 웹소켓(아이폰 휘두르기는 HTTPS 요청) ③ 큰 화면 브라우저를 거치는 WebRTC(휘두르기 모드, ①이 없을 때만)
+  //  - 걷기 · 칼 기울기(in): 새것 하나만 있으면 됨 → ① → ③의 '빠져도 되는' 통로 → ②
+  //  - 찌르기 · 막기 · 참가처럼 빠지면 안 되는 것: ①이 열려 있으면 ②로 (in이 ①로 빠져서 한가함), 아니면 찌르기 · 막기는 ③의 '꼭 도착하는' 통로
+  function fastPath() { return !!(!useSse && ws && ws.path === 'fast'); }
+  function relayOk(c) { return !!(c && c.readyState === 'open' && performance.now() - rtcSeen < 5000); } // (2초마다 묻는 말에 답이 끊기면 죽은 길)
   function send(m) {
-    // 휘두르기 모드: WebRTC가 열려 있으면 찌르기 · 막기 · 걷기는 그쪽으로 (가장 빠름)
-    if (dc && dc.readyState === 'open' && (m.t === 'act' || m.t === 'in' || m.t === 'cheer')) { try { dc.send(JSON.stringify(m)); return; } catch (e) { /* 아래로 */ } }
+    if ((m.t === 'act' || m.t === 'cheer') && !fastPath() && relayOk(dc)) { try { dc.send(JSON.stringify(m)); return; } catch (e) { /* 아래로 */ } }
     sendMain(m);
+  }
+  function sendLatest(m) {
+    var s = JSON.stringify(m);
+    if (!fastPath() && relayOk(di)) {
+      if (!di.bufferedAmount) { diStuck = 0; try { di.send(s); return; } catch (e) { /* 아래로 */ } }
+      else { if (!diStuck) diStuck = performance.now(); if (performance.now() - diStuck < 300) return; } // (앞의 것이 아직 못 나감 → 쌓지 않고 다음 박자에 더 새것을)
+    }
+    if (useSse) return sendMain(m);
+    if (ws && ws.readyState === 1) { if (ws.fast) ws.fast(s); else ws.send(s); }
   }
   function sendMain(m) {
     if (!useSse) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); return; }
@@ -219,23 +232,31 @@
     post(ms, function () { inflight = false; if (outQ.length) flush(); });
   }
   // ---------- WebRTC (휘두르기 모드): 폰 → 큰 화면 브라우저 직접. 연결 준비 신호만 서버를 거침 ----------
-  // 순서는 안 맞추되(ordered:false) 꼭 도착하게: 와이파이에서 패킷 하나가 늦어도 뒤의 입력이 밀리지 않음
-  var pc = null, dc = null, rtcTimer = 0, rtt = 0, rtcFails = 0, pingT = 0;
-  function netName() { return dc && dc.readyState === 'open' ? 'WebRTC' : useSse ? 'HTTPS 요청' : MOTION ? '웹소켓(wss)' : '웹소켓'; }
-  function paintNet() { window.__net = netName(); var el = $('mnet'); if (el) el.textContent = '통로: ' + netName() + (rtt && dc && dc.readyState === 'open' ? ' · 왕복 ' + rtt + 'ms' : ''); }
-  function stopRtc() { clearTimeout(rtcTimer); clearInterval(pingT); if (pc) try { pc.close(); } catch (e) { /* 무시 */ } pc = null; dc = null; paintNet(); }
+  // 통로 둘. 'e'(찌르기 · 막기): 순서는 안 맞추되(ordered:false) 꼭 도착하게 · 'in'(걷기 · 기울기): 사라지면 다시 안 보냄(maxRetransmits:0). 어차피 0.03초 뒤에 더 새것이 감
+  var pc = null, dc = null, di = null, diStuck = 0, rtcTimer = 0, rtt = 0, rtcFails = 0, pingT = 0, rtcSeen = 0, slowS = 0;
+  function netName() { return fastPath() ? 'WebRTC' : relayOk(dc) ? 'WebRTC(큰 화면)' : useSse ? 'HTTPS 요청' : MOTION ? '웹소켓(wss)' : '웹소켓'; }
+  function paintNet() { window.__net = netName(); var el = $('mnet'), r = fastPath() ? ws.rtt : relayOk(dc) ? rtt : 0; if (el) el.textContent = '통로: ' + netName() + (r ? ' · 왕복 ' + r + 'ms' : ''); }
+  function stopRtc() { clearTimeout(rtcTimer); rtcTimer = 0; clearInterval(pingT); var p = pc; pc = null; dc = null; di = null; if (p) try { p.close(); } catch (e) { /* 무시 */ } paintNet(); }
+  // 1초마다 길을 살핌: 서버까지 바로 가는 빠른 길이 열려 있으면 큰 화면을 거치던 길은 닫고, 4초 동안 안 열려 있으면 큰 화면 쪽을 이음
+  if (MOTION) setInterval(function () {
+    if (fastPath()) { if (slowS) slowS = 0; else if (pc || rtcTimer) stopRtc(); } // (한 박자 뒤에 닫음: 방금 그 길로 보낸 찌르기가 도착할 틈)
+    else if (++slowS >= 4 && !pc && !rtcTimer && (useSse || (ws && ws.readyState === 1))) startRtc();
+    paintNet();
+  }, 1000);
   function startRtc() {
     if (!MOTION || typeof RTCPeerConnection !== 'function') return;
-    stopRtc();
+    stopRtc(); if (fastPath()) return;
     var p = pc = new RTCPeerConnection({ iceServers: [] }), ch = dc = p.createDataChannel('e', { ordered: false });
+    di = p.createDataChannel('in', { ordered: false, maxRetransmits: 0 }); diStuck = 0;
     var ok; p.__ready = new Promise(function (r) { ok = r; }); p.__ok = ok;
     p.onicecandidate = function (e) { if (e.candidate && pc === p) sendMain({ t: 'sig', data: { candidate: e.candidate.toJSON() } }); };
     ch.onopen = function () {
-      clearTimeout(rtcTimer); rtcFails = 0; paintNet();
+      if (dc !== ch) return;
+      clearTimeout(rtcTimer); rtcTimer = 0; rtcFails = 0; rtcSeen = performance.now(); paintNet();
       clearInterval(pingT); pingT = setInterval(function () { if (ch.readyState === 'open') try { ch.send(JSON.stringify({ t: 'ping', k: performance.now() })); } catch (e) { /* 무시 */ } }, 2000);
     };
-    ch.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m.t === 'pong') { rtt = Math.round(performance.now() - m.k); paintNet(); } };
-    ch.onclose = function () { if (dc !== ch) return; dc = null; paintNet(); rtcTimer = setTimeout(startRtc, 3000); };
+    ch.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m.t === 'pong') { rtcSeen = performance.now(); rtt = Math.round(rtcSeen - m.k); paintNet(); } };
+    ch.onclose = function () { if (dc !== ch) return; stopRtc(); rtcTimer = setTimeout(startRtc, 3000); };
     p.createOffer().then(function (o) { return p.setLocalDescription(o); }).then(function () { if (pc === p) sendMain({ t: 'sig', data: { type: 'offer', sdp: p.localDescription.sdp } }); }).catch(function () {});
     // 6초 안에 안 열리면 지금 통로 그대로 쓰고, 점점 늦게 다시 시도
     rtcTimer = setTimeout(function () { if (pc === p && !(dc && dc.readyState === 'open')) { rtcFails++; stopRtc(); rtcTimer = setTimeout(startRtc, Math.min(60000, 5000 * rtcFails)); } }, 6000);
@@ -246,7 +267,12 @@
     else if (data.candidate) p.__ready.then(function () { return p.addIceCandidate(data.candidate); }).catch(function () {});
   }
 
-  function onOpen() { paintNet(); if (MOTION) setTimeout(function () { if (!(dc && dc.readyState === 'open')) startRtc(); }, 300); retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); }
+  function onOpen() {
+    if (MOTION) { // (큰 화면을 거치는 길은 서버 연결 하나에 묶여 있어서, 서버에 다시 붙으면 새로 이어야 함. PartyLink가 빠른 길을 여는 중이면 위의 1초 박자가 기다렸다가 판단함)
+      stopRtc(); slowS = 0; rtcTimer = setTimeout(function () { rtcTimer = 0; if (useSse || !ws.fast || ws.path === 'old') startRtc(); }, 300);
+    }
+    retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key });
+  }
   function connect() {
     if (useSse) {
       es = new EventSource('/events?c=' + cid);
@@ -255,7 +281,7 @@
       es.onerror = function () { $('net').classList.add('on'); }; // (EventSource가 알아서 다시 붙음 → 붙으면 onopen에서 다시 hello)
       return;
     }
-    var w; try { w = ws = new WebSocket((MOTION ? 'wss://' : 'ws://') + location.host + '/ws'); } catch (e) { if (MOTION) { useSse = true; return connect(); } return; }
+    var w, url = (MOTION ? 'wss://' : 'ws://') + location.host + '/ws'; try { w = ws = window.PartyLink ? PartyLink.open(url) : new WebSocket(url); } catch (e) { if (MOTION) { useSse = true; return connect(); } return; }
     var opened = false;
     var giveUp = MOTION && !wsWorked ? setTimeout(function () { if (!opened) { w.onclose = null; try { w.close(); } catch (e) { /* 무시 */ } useSse = true; connect(); } }, 1500) : 0;
     w.onopen = function () { opened = true; wsWorked = true; clearTimeout(giveUp); onOpen(); };
@@ -326,28 +352,18 @@
   }
 
   // ---------- 휘두르기 모드: 센서 ----------
-  var fm = null, padId = null, padY = 0, lastTxtT = 0, aimSent = null, aimAt = 0, meterV = 0;
+  var fm = null, padId = null, padY = 0, lastTxtT = 0, meterV = 0;
   function mlast(t, c) { var el = $('mlast'); el.textContent = t; el.style.color = c || '#fff'; clearTimeout(lastTxtT); lastTxtT = setTimeout(function () { el.textContent = ''; }, 700); }
-  // 걷기 · 칼 기울기 · 판정 높이를 한 번에 보냄 (늘 최신 것 하나만 있으면 되는 값)
-  function sendIn(now) {
-    var m = { t: 'in', mv: mv };
-    if (fm && fm.on() && fm.aim() != null) { m.aim = Math.round(fm.aim() * 10) / 10; m.l = line; aimSent = fm.aim(); aimAt = Date.now(); }
-    if (now) m.now = 1;
-    mvAt = Date.now(); send(m);
-  }
   function sensorOn() {
     return fm.enable().then(function () { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); render(); })
       .catch(function (e) { $('msg').textContent = e && e.message === 'denied' ? '센서를 허용하지 않았어요. 사파리를 완전히 닫았다가 다시 들어와서 "허용"을 눌러 주세요' : '이 폰은 움직임 센서를 쓸 수 없어요. 아래 터치 모드로 해 주세요'; toast('센서를 못 켰어요', '#ff3d5a', 1500); render(); });
   }
   if (MOTION && window.FenceMotion) {
     fm = FenceMotion.create({
-      onThrust: function () { send({ t: 'act', a: 'lunge' }); mlast('찌르기'); vibe(15); },
-      onParry: function () { send({ t: 'act', a: 'parry' }); mlast('막기', '#c9d4ff'); vibe(10); },
+      onThrust: function () { A('lunge'); mlast('찌르기'); vibe(15); },
+      onParry: function () { A('parry'); mlast('막기', '#c9d4ff'); vibe(10); },
       onLine: function (l) { line = l; paintLines(); vibe(6); if (st && st.side) sendIn(true); },
-      onAim: function (a) {
-        // 큰 화면 칼이 부드럽게 따라가도록 1.5° 넘게 바뀌면 보냄 (초당 최대 30번 정도)
-        if (st && st.side && (aimSent == null || Math.abs(a - aimSent) >= 1.5) && Date.now() - aimAt >= 33) sendIn(false);
-      },
+      onAim: pumpIn, // (센서가 온 바로 그때 보내야 가장 새것이 감)
       onSample: function (x) { var k = Math.max(0, x.ay) / (fm.cfg.THRUST_A * 1.5); if (k > meterV) meterV = Math.min(1, k); }
     });
     var lvl = store.get('fence_sens') || 'mid'; fm.setLevel(lvl);
@@ -361,8 +377,6 @@
       $('meter').style.width = (meterV * 100) + '%'; meterV *= 0.9;
       requestAnimationFrame(draw);
     })();
-    // 경기 중엔 기울기 · 높이를 가끔 다시 보내 둠 (빠진 값 보충, 새 판 시작 때 맞추기)
-    setInterval(function () { if (st && st.side && fm.on()) sendIn(false); }, 300);
     [].forEach.call(document.querySelectorAll('.sensorBtn'), function (b) { b.onclick = sensorOn; });
     var pad = $('pad'), pdot = $('padDot');
     pad.addEventListener('pointerdown', function (e) {
@@ -380,6 +394,32 @@
     var padEnd = function (e) { if (e.pointerId !== padId) return; padId = null; pad.classList.remove('fwd', 'back'); pdot.classList.remove('on'); pdot.style.transform = ''; setMv(0); };
     pad.addEventListener('pointerup', padEnd); pad.addEventListener('pointercancel', padEnd);
   }
+
+  // ---------- 걷기 · 칼 기울기 보내기 ----------
+  // 늘 가장 새것 하나만 있으면 되는 값이라, 하나쯤 사라져도 되는 길로 보내고 대신 경기 중에는 안 바뀌어도 계속 다시 보냄:
+  // 바뀌는 중(과 바뀐 뒤 0.15초)에는 초당 30번, 가만히 있으면 10번. 서버는 0.3초 넘게 조용하면 전파가 끊긴 것으로 보고 걷기를 멈춤.
+  // n = 하나씩 올라가는 번호(어느 길로 오든 서버가 늦게 온 옛것을 버림) · k = 보낸 시각(폰 시계, 서버가 평소보다 늦게 온 만큼을 잼)
+  var IN_MS = 33, POST_MS = 45, IDLE_MS = 100, inN = 0, // (POST_MS: 아이폰이 HTTPS 요청으로 보낼 때. 하나하나가 무거워서 예전처럼 초당 20번 남짓)
+      inAt = -1e9, nextIn = 0, movedAt = -1e9, aimRef = null;
+  function stamp(m) { // 지금 상태를 실음. 찌르기 · 막기에도 실어서, 누른 순간의 높이로 판정되게 함
+    var t = performance.now(); m.mv = mv; m.n = ++inN; m.k = Math.round(t);
+    if (fm && fm.on() && fm.aim() != null) { m.aim = Math.round(fm.aim() * 10) / 10; m.l = line; }
+    var gap = useSse && !relayOk(di) ? POST_MS : IN_MS;
+    inAt = t; nextIn = nextIn > t || nextIn + gap < t ? t + gap : nextIn + gap; // (박자를 '지난번 박자 + 간격'으로 셈: 센서 박자와 어긋나도 초당 횟수가 유지됨)
+    return m;
+  }
+  function sendIn(now) { // now: 걷기 · 높이가 바뀐 순간 (박자를 안 기다림. HTTPS 요청으로 보낼 때도 앞 요청을 안 기다림)
+    var m = stamp({ t: 'in' }); if (now) { movedAt = inAt; if (useSse) m.now = 1; }
+    sendLatest(m);
+  }
+  function pumpIn() {
+    if (!me || !st || !st.side) return;
+    var t = performance.now(); if (t < nextIn - 1) return;
+    var a = fm && fm.on() ? fm.aim() : null;
+    if (a != null && (aimRef == null || Math.abs(a - aimRef) >= 1.5)) { aimRef = a; movedAt = t; } // (1.5° = 손떨림보다 큰 움직임. 천천히 움직여도 간격이 들쭉날쭉하지 않게, 보낸 값이 아니라 '마지막으로 움직였다고 본 값'과 견줌)
+    if (t - movedAt < 150 || t - inAt >= IDLE_MS - 8) sendIn(false);
+  }
+  setInterval(pumpIn, 16);
 
   function show(id) { ['scr-join', 'scr-wait', 'scr-ctl', 'scr-mot'].forEach(function (s) { $(s).classList.toggle('on', s === id); }); }
   var line = 1, face = 1;
@@ -420,9 +460,9 @@
   function paintLines() { ['lines', 'mline'].forEach(function (id) { var d = $(id).children; for (var i = 0; i < 3; i++) d[i].classList.toggle('on', i === line); }); }
 
   // ---------- 왼쪽: 떠 있는 스틱 (앞뒤만) ----------
-  var stickId = null, sx = 0, sy = 0, mv = 0, mvAt = 0;
+  var stickId = null, sx = 0, sy = 0, mv = 0;
   var zl = $('zl'), zr = $('zr');
-  function setMv(v) { if (v !== mv || Date.now() - mvAt > 400) { mv = v; if (MOTION) sendIn(true); else { mvAt = Date.now(); send({ t: 'in', mv: v }); } } }
+  function setMv(v) { if (v !== mv) { mv = v; sendIn(true); } } // (안 바뀐 동안은 위의 pumpIn이 계속 다시 보냄)
   zl.addEventListener('pointerdown', function (e) {
     e.preventDefault(); if (stickId !== null) return;
     stickId = e.pointerId; try { zl.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ }
@@ -437,12 +477,14 @@
   });
   function stickEnd(e) { if (e.pointerId !== stickId) return; stickId = null; $('stick').classList.remove('on'); setMv(0); }
   zl.addEventListener('pointerup', stickEnd); zl.addEventListener('pointercancel', stickEnd);
-  setInterval(function () { if (mv && !MOTION) send({ t: 'in', mv: mv }); }, 400); // (혹시 빠진 입력 보충. 휘두르기 모드는 위에서 따로)
 
   // ---------- 오른쪽: 탭 · 꾹 · 쓸기 ----------
   var act = null; // { id, x0, y0, t0, charging, used, timer }
   var CHARGE_MIN = 450, HOLD_MS = 170, SWIPE = 18;
-  function A(a, v) { send({ t: 'act', a: a, v: v }); }
+  function A(a, v) { // 강한 찌르기는 '누르고 있던 시간'(h)을 폰이 재서 보냄: 금색이 보였으면 와이파이가 흔들려도 나감
+    var m = stamp({ t: 'act', a: a, v: v }); movedAt = inAt; if (a === 'release') m.h = Date.now() - act.chgAt;
+    send(m);
+  }
   function chgShow(on, x, y) { var c = $('chg'); c.classList.toggle('on', on); if (on) { c.style.left = x + 'px'; c.style.top = y + 'px'; } }
   var chgRaf = 0;
   function chgLoop() {

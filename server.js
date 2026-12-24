@@ -1,6 +1,7 @@
 // FENCE PARTY 서버: 1대1 펜싱. 노트북은 큰 화면(서버 · 판정), 폰은 터치 컨트롤러.
 // - 메인 화면(노트북): http://localhost:PORT/host
-// - 폰: http://<노트북 주소>:PORT/  (터치만 쓰니까 HTTPS · WebRTC 없이 카트 · 페인트볼처럼 웹소켓으로 주고받음)
+// - 폰: http://<노트북 주소>:PORT/ (터치) · https://<노트북 주소>:PORT+100/ (휘두르기)
+// - 찌르기 · 막기 · 참가 · 점수는 빠지면 안 되니 웹소켓으로. 걷기 · 칼 기울기는 새것만 있으면 되니 빠른 길(허브 link/server.js)로, 번호를 붙여 계속 다시 보냄
 // - 판정은 전부 서버가 함 (찌르기가 닿는 순간, 막기 시간 창, 점수). 폰은 '무엇을 눌렀는지'만 보냄.
 // - 대기열: 들어온 순서대로 줄을 서고, 이긴 사람이 남아서 다음 도전자를 받음 (연승 제한 있음)
 const http = require('http');
@@ -32,12 +33,15 @@ const ATK = {
 };
 const PARRY_WIN = 150;      // 막기(패리): 찌르기가 닿기 전 이 시간 안에 쓸었으면 성공
 const PARRY_LATE = 40;      // 닿은 뒤 이만큼 늦게 온 막기도 봐줌 (와이파이 지연 여유). 판정은 닿고 나서 이만큼 뒤에 내림
+const LATE_MAX = 120;       // 막는 폰의 전파가 잠깐 끊겨 있으면 판정을 이만큼까지 더 기다림. 막기가 '제때 눌렀는데 늦게 온 것'이면 성공으로 침 (보통 때는 안 씀)
 const PARRY_REC = 260;      // 막기 뒤 빈틈 (막기만 계속 누르지 못하게)
 const STUN_PARRIED = 520;   // 막힌 쪽이 굳는 시간
 const RIPOSTE_WIN = 700;    // 막은 쪽의 반격 찬스 (이 안에 찌르면 준비 동작 없이 바로 나감)
 const RECOIL_MS = 260;      // 같은 높이 칼에 막혀 튕겨 나는 시간
 const CHARGE_MIN = 450;     // 강한 찌르기: 이만큼 모아야 나감
 const CHARGE_MAX = 2000;    // 이만큼 모으면 저절로 나감
+const HOLD_SLACK = 50;      // 폰이 잰 '누르고 있던 시간'은 서버가 본 시간보다 이만큼까지만 길 수 있음
+const SILENT_MS = 300;      // 경기 중인 폰이 이만큼 조용하면(전파 끊김) 걷기를 멈춤. 마지막 입력대로 계속 걸어가지 않게
 const DOUBLE_MS = 40;       // 두 사람 칼이 이 안에 같이 닿으면 동시 찌르기 (점수 없음)
 const HITSTOP_TOUCH = 100, HITSTOP_CLASH = 60; // 맞았을 때 / 칼끼리 부딪혔을 때 잠깐 멈춤
 const TOUCH_PAUSE = 1500, READY_MS = 1100, OVER_MS = 4500;
@@ -69,6 +73,8 @@ const COLORS = ['#2f8bff', '#ff3d5a', '#3ddc5b', '#ffc21a', '#b05cff', '#ff8a1a'
 // ---------- 허브(party-hub) ----------
 // 허브로 켜지면 HUB_URL이 넘어옴. 로그인은 허브에서 하고, 여기는 폰이 가져온 표(token)를 허브에 물어 누구인지 앎.
 const HUB_URL = process.env.HUB_URL || null, HUB_PORT = Number(process.env.HUB_PORT) || 0, HUB_DIR = process.env.HUB_DIR || null;
+// 빠른 길: 허브 폴더에 있는 것을 여섯 게임이 같이 씀. 허브 없이 켰으면 null이고 전부 웹소켓으로 감
+const LINK = (() => { try { return require(path.join(HUB_DIR, 'link', 'server.js')); } catch { return null; } })();
 function hubWho(token, cb) {
   if (!HUB_URL || typeof token !== 'string' || token.length < 10 || token.length > 100) return cb(null);
   let done = false; const fin = (v) => { if (!done) { done = true; cb(v); } };
@@ -116,7 +122,7 @@ function freeColor() { const used = new Set([...players.values()].map((p) => p.c
 
 // ---------- 펜서 ----------
 function fencer(p, side) {
-  return { id: p.id, p, side, face: side === 'L' ? 1 : -1, x: side === 'L' ? -START_X : START_X, mv: 0, line: 1, aim: null, st: 'idle', stT: 0, stEnd: 0, atk: null, parryAt: -1e9, ripUntil: -1e9, chgAt: 0, score: 0 };
+  return { id: p.id, p, side, face: side === 'L' ? 1 : -1, x: side === 'L' ? -START_X : START_X, mv: 0, line: 1, aim: null, st: 'idle', stT: 0, stEnd: 0, atk: null, parryAt: -1e9, parryLate: 0, ripUntil: -1e9, chgAt: 0, score: 0 };
 }
 function setSt(f, st, dur) { f.st = st; f.stT = simT; f.stEnd = dur ? simT + dur : 0; }
 function other(f) { return bout && (f === bout.L ? bout.R : bout.L); }
@@ -137,7 +143,8 @@ function startAttack(f, type) {
   setSt(f, 'atk');
   fxAll({ k: type === 'heavy' ? 'heavy' : 'swing', side: f.side });
 }
-function act(f, a, v) {
+// late: 평소보다 늦게 온 만큼(ms, lateness) · held: 폰이 잰 '누르고 있던 시간'(release에만)
+function act(f, a, v, late = 0, held) {
   if (a === 'line') { const n = Number(v); if (n === 0 || n === 1 || n === 2) f.line = n; return; }
   if (!fighting()) return;
   const free = f.st === 'idle';
@@ -146,15 +153,17 @@ function act(f, a, v) {
     startAttack(f, simT < f.ripUntil ? 'riposte' : 'lunge'); f.ripUntil = -1e9;
   } else if (a === 'parry') {
     if (!free && f.st !== 'charge') return;
-    f.parryAt = simT; setSt(f, 'parry', PARRY_WIN + PARRY_REC);
+    f.parryAt = simT; f.parryLate = Math.min(LATE_MAX, late); setSt(f, 'parry', PARRY_WIN + PARRY_REC);
     // 이미 닿아서 판정을 기다리는 상대 찌르기가 있으면 바로 확인 (늦게 온 막기 여유)
   } else if (a === 'charge') {
     if (!free) return;
-    f.chgAt = simT; setSt(f, 'charge');
+    f.chgAt = simT - Math.min(500, late); setSt(f, 'charge'); // (늦게 온 만큼은 이미 누르고 있던 것)
     fxAll({ k: 'charge', side: f.side });
   } else if (a === 'release') {
     if (f.st !== 'charge') return;
-    if (simT - f.chgAt >= CHARGE_MIN) startAttack(f, 'heavy');
+    // 폰이 잰 시간을 씀: 폰에 금색이 보였으면 나감. (도착한 시각으로 재면 '누름'이 0.06초만 늦게 와도 안 나갔음)
+    const here = simT - f.chgAt, hold = typeof held === 'number' ? Math.min(held, here + HOLD_SLACK) : here;
+    if (hold >= CHARGE_MIN) startAttack(f, 'heavy');
     else { setSt(f, 'idle'); fxAll({ k: 'chargeoff', side: f.side }); }
   } else if (a === 'cancel') {
     if (f.st === 'charge') { setSt(f, 'idle'); fxAll({ k: 'chargeoff', side: f.side }); }
@@ -192,8 +201,8 @@ function step(dt) {
     const o = other(f);
     if (f.face * (tipX(f) - (o.x - o.face * BODY)) >= 0) { f.atk.contactAt = simT; f.atk.hold = true; }
   }
-  // 판정 (닿고 PARRY_LATE 뒤. 막기가 이미 들어와 있으면 바로)
-  const due = (f) => f.st === 'atk' && f.atk.hold && !f.atk.done && (simT - f.atk.contactAt >= PARRY_LATE || parryOk(other(f), f.atk.contactAt));
+  // 판정 (닿고 PARRY_LATE 뒤. 막기가 이미 들어와 있으면 바로. 막는 쪽 폰의 전파가 끊겨 있으면 LATE_MAX까지 더 기다림)
+  const due = (f) => f.st === 'atk' && f.atk.hold && !f.atk.done && (parryOk(other(f), f.atk.contactAt) || (simT - f.atk.contactAt >= PARRY_LATE && !waitParry(f)));
   const dL = due(L), dR = due(R);
   if (dL || dR) {
     const pend = (f) => f.st === 'atk' && f.atk.hold && !f.atk.done;
@@ -202,18 +211,24 @@ function step(dt) {
       L.atk.done = R.atk.done = true;
       return point(null, 'double');
     }
-    resolve(dL ? L : R);
+    resolve(pend(L) && pend(R) ? (L.atk.contactAt <= R.atk.contactAt ? L : R) : dL ? L : R); // (기다리는 사이 둘 다 닿았으면 먼저 닿은 쪽부터)
   }
 }
-function parryOk(d, contactAt) { return d.parryAt >= contactAt - PARRY_WIN && d.parryAt <= contactAt + PARRY_LATE; }
+function parryOk(d, contactAt) { return d.parryAt >= contactAt - PARRY_WIN && d.parryAt - d.parryLate <= contactAt + PARRY_LATE; }
+// 막기가 오는 중일 수도 있는지. 원래 판정할 순간의 막는 쪽 모습을 적어 둠 (기다리는 동안 바뀐 것이 '같은 높이로 막기'를 바꾸지 않게)
+function waitParry(a) {
+  const d = other(a), c = d.p.ws;
+  if (!a.atk.seen) a.atk.seen = { st: d.st, line: d.line };
+  return !!c && c.hush > 0 && a.atk.type !== 'heavy' && simT - a.atk.contactAt < PARRY_LATE + LATE_MAX && (a.atk.seen.st === 'idle' || a.atk.seen.st === 'charge');
+}
 
 function resolve(a) {
   const d = other(a), type = a.atk.type, al = a.atk.line;
   a.atk.done = true; a.atk.hold = false;
-  const parried = parryOk(d, a.atk.contactAt);
+  const parried = parryOk(d, a.atk.contactAt), g = a.atk.seen || d; // g: 원래 판정할 순간의 막는 쪽
   if (type === 'heavy') {
     // 강한 찌르기는 막기 · 같은 높이 칼로 못 막음 (가드 브레이크). 대신 늦고, 빗나가면 빈틈이 큼
-    const guarded = parried || (d.line === al && (d.st === 'idle' || d.st === 'parry'));
+    const guarded = parried || (g.line === al && (g.st === 'idle' || g.st === 'parry'));
     return point(a, guarded ? 'break' : 'heavy');
   }
   if (parried) {
@@ -224,7 +239,7 @@ function resolve(a) {
     fxTo(d, 'parry_ok'); fxTo(a, 'parried');
     return;
   }
-  if (d.line === al && (d.st === 'idle' || d.st === 'recoil')) {
+  if (g.line === al && (g.st === 'idle' || g.st === 'recoil')) {
     setSt(a, 'recoil', RECOIL_MS); a.atk = null;
     freezeUntil = Date.now() + HITSTOP_CLASH;
     fxAll({ k: 'blocked', side: d.side, x: (a.x + d.x) / 2, line: al });
@@ -286,10 +301,30 @@ function forfeit(f) { // 경기 중인 사람이 오래 끊김 → 상대 승
   endBout(o.side); fxAll({ k: 'over', side: o.side, forfeit: true }); pushAll();
 }
 
+// ---------- 폰 연결 살피기 ----------
+// 폰이 적어 보낸 시각(k)으로 이 소식이 평소보다 얼마나 늦게 왔는지 잼. 폰 시계가 몇 시인지는 몰라도, 최근 5~10초에 가장 빨리 온 것과 견주면 됨.
+// 0.02초까지는 보통 흔들림으로 보고 0 → 평소의 판정은 예전과 똑같음
+function lateness(c, k) {
+  if (!Number.isFinite(k)) return 0; // (예전 화면)
+  const t = performance.now(), d = t - k;
+  if (!(t - c.lagAt < 5000)) { c.lagOld = c.lagMin === undefined ? d : c.lagMin; c.lagMin = d; c.lagAt = t; }
+  c.lagMin = Math.min(c.lagMin, d);
+  const late = d - Math.min(c.lagMin, c.lagOld); return late < 20 ? 0 : late;
+}
+// 경기 중인 폰은 안 바뀌어도 0.1초(움직이는 중엔 0.033초)마다 다시 보냄 → 조용하면 전파가 끊긴 것. (번호를 안 붙이는 예전 화면은 그대로 둠)
+// 시간은 틱마다 최대 0.1초씩만 셈: 이 컴퓨터가 잠깐 버벅인 것을 폰 탓으로 보지 않게
+function watchPhone(f, dt) {
+  const c = f.p.ws; if (!c || !c.inN) return;
+  c.quiet += dt;
+  if (c.quiet > SILENT_MS) f.mv = 0;
+  c.hush = c.quiet > c.gap + 45 && c.quiet < 1000 ? 30 : Math.max(0, c.hush - dt); // (돌아온 뒤 0.03초까지: 밀려 있던 막기가 조금 늦게 뒤따라옴)
+}
+
 function tick() {
   const real = Date.now(), dt = Math.min(100, real - lastReal); lastReal = real;
   if (bout && phase !== 'lobby') {
     for (const f of [bout.L, bout.R]) if (!f.p.bot && !f.p.up && real - f.p.lostAt > 10000 && phase !== 'over') return forfeit(f);
+    for (const f of [bout.L, bout.R]) watchPhone(f, dt);
     if (real >= freezeUntil) {
       if (phase === 'fight') { simT += dt; bots(real); step(dt / 1000); }
       if (phase === 'touch' && real >= phaseEnd) {
@@ -451,22 +486,34 @@ function onPhone(ws, m) {
     const h = activeHost(); if (h && m.data && typeof m.data === 'object') send(h, { t: 'sig', rid: ws.rid, data: rewrite(m.data, cleanIp(ws.ip)) });
     return;
   }
-  const p = ws.player; if (!p) return;
+  const p = ws.player; if (!p || p.ws !== ws) return; // (다시 붙은 폰의 예전 연결에 남아 있던 것은 버림)
   const f = bout && (bout.L.id === p.id ? bout.L : bout.R.id === p.id ? bout.R : null);
-  if (m.t === 'in') {
-    if (!f) return;
-    const v = Number(m.mv); f.mv = v > 0.3 ? 1 : v < -0.3 ? -1 : 0;
-    // 휘두르기 모드: 폰 기울기(도)를 그대로 받아 큰 화면 칼이 따라 움직임. 판정용 높이(l)는 폰이 3단계로 나눠서 같이 보냄
-    if (typeof m.aim === 'number' && isFinite(m.aim)) f.aim = Math.round(Math.max(-80, Math.min(80, m.aim)) * 10) / 10;
-    if ((m.l === 0 || m.l === 1 || m.l === 2) && f.line !== m.l) { f.line = m.l; pushAll(); }
-    return;
+  if (m.t === 'in') { if (f) applyIn(ws, f, m); return; }
+  if (m.t === 'act') {
+    if (!f || typeof m.a !== 'string') return;
+    // 동작에는 '누른 순간의' 걷기 · 기울기 · 높이가 같이 실려 옴 → 빠른 길의 in이 사라졌거나 더 늦게 와도 그 순간의 높이로 찌름
+    if (m.n) applyIn(ws, f, m);
+    act(f, m.a, m.v, lateness(ws, m.k), m.h); if (m.a === 'line') pushAll(); return;
   }
-  if (m.t === 'act') { if (f && typeof m.a === 'string') { act(f, m.a, m.v); if (m.a === 'line') pushAll(); } return; }
   if (m.t === 'cheer') { const now = Date.now(); if (!f && now - (p.cheerAt || 0) > 350) { p.cheerAt = now; fxAll({ k: 'cheer', side: m.side === 'R' ? 'R' : 'L', color: p.color }); } return; }
   if (m.t === 'leave') {
     if (f) return; // 경기 중엔 못 나감
     players.delete(p.key); order = order.filter((x) => x !== p.id); ws.player = null; send(ws, { t: 'you', id: null }); pushAll();
   }
+}
+// 걷기 · 칼 기울기 · 판정용 높이. 늘 가장 새것 하나만 있으면 되는 값.
+// n은 폰이 하나씩 올리는 번호: 웹소켓 · 빠른 길 · HTTPS 요청 · 큰 화면을 거치는 WebRTC 중 어디로 오든, 뒤늦게 온 옛것(번호가 작은 것)은 버림
+function applyIn(ws, f, m) {
+  if (typeof m.n === 'number') {
+    if (m.t === 'in') lateness(ws, m.k);
+    if (!(m.n > (ws.inN || 0))) return;
+    ws.gap = m.n === ws.inN + 1 ? Math.max(33, Math.min(100, m.k - ws.inK)) : 100; // 폰이 요즘 몇 ms마다 보내는지
+    ws.inK = m.k; ws.inN = m.n; ws.quiet = 0; ws.hush = ws.hush || 0;
+  }
+  const v = Number(m.mv); f.mv = v > 0.3 ? 1 : v < -0.3 ? -1 : 0;
+  // 휘두르기 모드: 폰 기울기(도)를 그대로 받아 큰 화면 칼이 따라 움직임. 판정용 높이(l)는 폰이 3단계로 나눠서 같이 보냄
+  if (typeof m.aim === 'number' && isFinite(m.aim)) f.aim = Math.round(Math.max(-80, Math.min(80, m.aim)) * 10) / 10;
+  if ((m.l === 0 || m.l === 1 || m.l === 2) && f.line !== m.l) { f.line = m.l; pushAll(); }
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { try { p.ws.close(); } catch { /* 무시 */ } }
@@ -535,7 +582,7 @@ function httpsHandler(req, res) {
   if (p === '/hub.js') { // HTTPS 쪽에서는 허브(http)와 웹소켓을 못 붙여서, 넘겨받은 표 · 닉네임만 꺼내 씀
     res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
     if (!HUB_URL) return res.end('window.HUB = null;');
-    return res.end(HUB_STUB.replace('__PORT__', String(HUB_PORT)));
+    return res.end(HUB_STUB.replace('__PORT__', String(HUB_PORT)) + linkOnly());
   }
   return route(req, res, p, false);
 }
@@ -544,6 +591,17 @@ const HUB_STUB = `(function () {
   if (location.hash.indexOf('hub=') >= 0) { var q = new URLSearchParams(location.hash.slice(1)); s('hub_token', q.get('hub') || ''); if (q.get('name')) s('hub_name', q.get('name')); }
   window.HUB = { game: 'fence', port: __PORT__, host: false, noLink: true, token: g('hub_token'), name: g('hub_name'), setName: function (n) { if (n) s('hub_name', n); }, home: function () {} };
 })();`;
+
+// 빠른 길(PartyLink)은 허브의 hubboot.js 안에 있음 → HTTPS 쪽에도 그대로 실어 줌. 단, 허브에 붙으려는 웹소켓은 빈 것으로 바꿈(http 허브라 어차피 안 되고 계속 다시 해 봄).
+// 주소 뒤 정리(replaceState)와 window.HUB는 위에서 만든 것을 그대로 씀. 예전 허브라 PartyLink가 없으면 폰은 웹소켓 · SSE로 감
+function linkOnly() {
+  let boot = ''; try { boot = fs.readFileSync(path.join(HUB_DIR, 'public', 'hubboot.js'), 'utf8'); } catch { return ''; }
+  return `
+window.HUB_CFG = ${JSON.stringify({ port: HUB_PORT, game: process.env.HUB_GAME || 'fence' })};
+(function (H, WebSocket, history) { try {
+${boot}
+} catch (e) { /* 빠른 길 없이 */ } window.HUB = H; })(window.HUB, function (u) { return u.indexOf(':${HUB_PORT}/ws') > 0 ? { readyState: 3, send: function () {}, close: function () {} } : new window.WebSocket(u); }, { replaceState: function () {} });`;
+}
 
 // ---------- HTTP ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -588,6 +646,7 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', onWsConn);
 function onWsConn(ws, req) {
+  if (LINK) LINK.attach(ws, req); // (폰이 빠른 길로 보낸 것도 아래 'message'로 똑같이 들어옴. 큰 화면은 쓰지 않으니 그대로 웹소켓)
   ws.ip = req.socket.remoteAddress; ws.localAddr = req.socket.localAddress;
   ws.secure = !!req.socket.encrypted; // (HTTPS 쪽 wss로 붙은 폰 = 휘두르기 모드, 안드로이드 등)
   ws.local = isLocal(req.socket.remoteAddress); ws.isAlive = true; ws.player = null; ws.role = null; ws.acct = null;
