@@ -493,7 +493,11 @@ function onPhone(ws, m) {
     if (!f || typeof m.a !== 'string') return;
     // 동작에는 '누른 순간의' 걷기 · 기울기 · 높이가 같이 실려 옴 → 빠른 길의 in이 사라졌거나 더 늦게 와도 그 순간의 높이로 찌름
     if (m.n) applyIn(ws, f, m);
-    act(f, m.a, m.v, lateness(ws, m.k), m.h); if (m.a === 'line') pushAll(); return;
+    const line = f.line, past = m.n < ws.inN && (m.l === 0 || m.l === 1 || m.l === 2); // past: 더 새 기울기가 앞질러 와 있음 → 이 찌르기만 누른 순간의 높이로, 칼은 지금 높이 그대로
+    if (past) f.line = m.l;
+    act(f, m.a, m.v, lateness(ws, m.k), m.h);
+    if (past && m.a !== 'line') f.line = line;
+    if (m.a === 'line') pushAll(); return;
   }
   if (m.t === 'cheer') { const now = Date.now(); if (!f && now - (p.cheerAt || 0) > 350) { p.cheerAt = now; fxAll({ k: 'cheer', side: m.side === 'R' ? 'R' : 'L', color: p.color }); } return; }
   if (m.t === 'leave') {
@@ -507,7 +511,9 @@ function applyIn(ws, f, m) {
   if (typeof m.n === 'number') {
     if (m.t === 'in') lateness(ws, m.k);
     if (!(m.n > (ws.inN || 0))) return;
-    ws.gap = m.n === ws.inN + 1 ? Math.max(33, Math.min(100, m.k - ws.inK)) : 100; // 폰이 요즘 몇 ms마다 보내는지
+    // gap: 폰이 요즘 몇 ms마다 보내는지. 폰은 안 바뀐 지 0.15초가 지나면 0.1초마다로 늦추니(play.html pumpIn), 곧 늦출 때면 미리 0.1초로 봄 → 멀쩡한 폰을 조용하다고 보고 판정을 늦추지 않게
+    if (m.t === 'act' || ws.movK === undefined || m.mv !== ws.wasMv || m.l !== ws.wasL || Math.abs(m.aim - ws.wasAim) >= 1.5) { ws.movK = m.k; ws.wasMv = m.mv; ws.wasL = m.l; ws.wasAim = m.aim; }
+    ws.gap = m.n === ws.inN + 1 && m.k - ws.movK < 100 ? Math.max(33, Math.min(100, m.k - ws.inK)) : 100;
     ws.inK = m.k; ws.inN = m.n; ws.quiet = 0; ws.hush = ws.hush || 0;
   }
   const v = Number(m.mv); f.mv = v > 0.3 ? 1 : v < -0.3 ? -1 : 0;
@@ -516,7 +522,7 @@ function applyIn(ws, f, m) {
   if ((m.l === 0 || m.l === 1 || m.l === 2) && f.line !== m.l) { f.line = m.l; pushAll(); }
 }
 function attach(ws, p) {
-  if (p.ws && p.ws !== ws) { try { p.ws.close(); } catch { /* 무시 */ } }
+  if (p.ws && p.ws !== ws) { try { p.ws.close(4001); } catch { /* 무시 */ } } // (4001: 같은 폰의 다른 화면이 이어받음)
   p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = !!(ws.sse || ws.secure); // (HTTPS로 붙은 폰 = 휘두르기 모드)
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
@@ -565,7 +571,7 @@ function sseOpen(req, res, cid) {
 }
 function httpsHandler(req, res) {
   let u; try { u = new URL(req.url, 'https://x'); } catch { res.writeHead(400); return res.end(); }
-  const p = decodeURIComponent(u.pathname);
+  let p; try { p = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); } // (이상한 주소 하나로 서버가 꺼지지 않게)
   if (p.includes('\0')) { res.writeHead(400); return res.end(); }
   if (p === '/events') { const cid = u.searchParams.get('c'); if (!validKey(cid)) { res.writeHead(400); return res.end(); } return sseOpen(req, res, cid); }
   if (p === '/send' && req.method === 'POST') {
@@ -575,7 +581,7 @@ function httpsHandler(req, res) {
       res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
       let m; try { m = JSON.parse(body); } catch { return; }
       const conn = m && validKey(m.c) && sseConns.get(m.c); if (!conn) return;
-      for (const x of Array.isArray(m.ms) ? m.ms.slice(0, 32) : []) if (x && typeof x === 'object' && typeof x.t === 'string' && x.t !== 'host') onPhone(conn, x);
+      for (const x of Array.isArray(m.ms) ? m.ms.slice(0, 32) : []) if (x && typeof x === 'object' && typeof x.t === 'string' && x.t !== 'host') safe(onPhone, conn, x);
     });
     return;
   }
@@ -645,6 +651,7 @@ function route(req, res, p, plain) {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', onWsConn);
+function safe(f, ws, m) { try { f(ws, m); } catch (e) { console.error('메시지 처리 오류:', e && e.message); } } // 메시지 하나가 잘못돼도 서버는 계속
 function onWsConn(ws, req) {
   if (LINK) LINK.attach(ws, req); // (폰이 빠른 길로 보낸 것도 아래 'message'로 똑같이 들어옴. 큰 화면은 쓰지 않으니 그대로 웹소켓)
   ws.ip = req.socket.remoteAddress; ws.localAddr = req.socket.localAddress;
@@ -657,8 +664,8 @@ function onWsConn(ws, req) {
     let m; try { m = JSON.parse(String(raw)); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
     if (m.t === 'host') { if (!ws.local) return send(ws, { t: 'error', code: 'host_local_only' }); ws.role = 'host'; hosts.add(ws); send(ws, hostSnap()); for (const c of rtcConns.values()) send(c, { t: 'rtc_reset' }); return; } // (큰 화면이 새로 열리면 폰들이 WebRTC를 다시 붙음)
-    if (ws.role === 'host') return onHost(ws, m);
-    onPhone(ws, m);
+    if (ws.role === 'host') return safe(onHost, ws, m);
+    safe(onPhone, ws, m);
   });
   ws.on('close', () => onClose(ws));
 }

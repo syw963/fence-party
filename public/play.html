@@ -273,6 +273,8 @@
     }
     retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key });
   }
+  // 같은 폰에서 QR을 또 찍어 탭이 둘이면 서버가 앞의 것을 끊음(4001). 뒤에 숨은 탭까지 바로 다시 붙으면 둘이 1초마다 서로를 끊으니, 숨은 쪽은 다시 보일 때 이음
+  function whenSeen(f) { document.addEventListener('visibilitychange', function on() { if (document.hidden) return; document.removeEventListener('visibilitychange', on); f(); }); }
   function connect() {
     if (useSse) {
       es = new EventSource('/events?c=' + cid);
@@ -286,10 +288,11 @@
     var giveUp = MOTION && !wsWorked ? setTimeout(function () { if (!opened) { w.onclose = null; try { w.close(); } catch (e) { /* 무시 */ } useSse = true; connect(); } }, 1500) : 0;
     w.onopen = function () { opened = true; wsWorked = true; clearTimeout(giveUp); onOpen(); };
     w.onmessage = function (ev) { onMsg(ev.data); };
-    w.onclose = function () {
+    w.onclose = function (ev) {
       clearTimeout(giveUp);
       if (MOTION && !opened && !wsWorked) { useSse = true; return connect(); } // (아이폰: wss가 안 됨 → SSE + POST)
-      $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry);
+      $('net').classList.add('on'); if (ev && ev.code === 4001 && document.hidden) return whenSeen(connect);
+      retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry);
     };
   }
   function onMsg(data) {
