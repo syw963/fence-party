@@ -1,6 +1,7 @@
 // FENCE PARTY 서버: 1대1 펜싱. 노트북은 큰 화면(서버 · 판정), 폰은 터치 컨트롤러.
 // - 메인 화면(노트북): http://localhost:PORT/host
 // - 폰: http://<노트북 주소>:PORT/ (터치) · https://<노트북 주소>:PORT+100/ (휘두르기)
+//   다른 네트워크에서 허브의 문을 거쳐 온 폰은 주소 하나(https, 여기로는 http로 들어옴)로 둘 다 함 → 어느 모드인지는 폰이 말해 줌(hello · join의 motion)
 // - 찌르기 · 막기 · 참가 · 점수는 빠지면 안 되니 웹소켓으로. 걷기 · 칼 기울기는 새것만 있으면 되니 빠른 길(허브 link/server.js)로, 번호를 붙여 계속 다시 보냄
 // - 판정은 전부 서버가 함 (찌르기가 닿는 순간, 막기 시간 창, 점수). 폰은 '무엇을 눌렀는지'만 보냄.
 // - 대기열: 들어온 순서대로 줄을 서고, 이긴 사람이 남아서 다음 도전자를 받음 (연승 제한 있음)
@@ -41,7 +42,7 @@ const RECOIL_MS = 260;      // 같은 높이 칼에 막혀 튕겨 나는 시간
 const CHARGE_MIN = 450;     // 강한 찌르기: 이만큼 모아야 나감
 const CHARGE_MAX = 2000;    // 이만큼 모으면 저절로 나감
 const HOLD_SLACK = 50;      // 폰이 잰 '누르고 있던 시간'은 서버가 본 시간보다 이만큼까지만 길 수 있음
-const SILENT_MS = 300, SILENT_WS = 500;      // 경기 중인 폰이 이만큼 조용하면(전파 끊김) 걷기를 멈춤. 마지막 입력대로 계속 걸어가지 않게 (SILENT_WS: 빠른 길이 안 열린 폰. 웹소켓은 하나만 사라져도 0.2~0.3초쯤 멈추므로 더 기다림)
+const SILENT_MS = 300, SILENT_WS = 500, SILENT_OUT = 800; // 경기 중인 폰이 이만큼 조용하면(전파 끊김) 걷기를 멈춤. 마지막 입력대로 계속 걸어가지 않게 (SILENT_WS: 빠른 길이 안 열린 폰. 웹소켓은 하나만 사라져도 0.2~0.3초쯤 멈추므로 더 기다림. SILENT_OUT: 다른 네트워크에서 멀리 돌아오는 폰)
 const DOUBLE_MS = 40;       // 두 사람 칼이 이 안에 같이 닿으면 동시 찌르기 (점수 없음)
 const HITSTOP_TOUCH = 100, HITSTOP_CLASH = 60; // 맞았을 때 / 칼끼리 부딪혔을 때 잠깐 멈춤
 const TOUCH_PAUSE = 1500, READY_MS = 1100, OVER_MS = 4500;
@@ -316,7 +317,7 @@ function lateness(c, k) {
 function watchPhone(f, dt) {
   const c = f.p.ws; if (!c || !c.inN) return;
   c.quiet += dt;
-  if (c.quiet > (LINK && c.link && LINK.path(c) === 'fast' ? SILENT_MS : SILENT_WS)) f.mv = 0;
+  if (c.quiet > (LINK && c.link && LINK.path(c) === 'fast' ? SILENT_MS : c.link && c.link.out ? SILENT_OUT : SILENT_WS)) f.mv = 0;
   c.hush = c.quiet > c.gap + 45 && c.quiet < 1000 ? 30 : Math.max(0, c.hush - dt); // (돌아온 뒤 0.03초까지: 밀려 있던 막기가 조금 늦게 뒤따라옴)
 }
 
@@ -462,6 +463,7 @@ function onHost(ws, m) {
 }
 function onPhone(ws, m) {
   if (m.t === 'auth' && HUB_URL) return hubWho(m.hub, (id) => { ws.acct = id || null; if (ws.player) ws.player.acct = ws.acct; send(ws, { t: 'acct', ok: !!id, id: id || null }); pushAll(); });
+  if ((m.t === 'hello' || m.t === 'join') && typeof m.motion === 'boolean') ws.motion = m.motion;
   if (m.t === 'hello') {
     const p = validKey(m.key) ? players.get(m.key) : null;
     if (p) attach(ws, p); else send(ws, { t: 'you', id: null, full: players.size >= MAX_PLAYERS });
@@ -523,7 +525,7 @@ function applyIn(ws, f, m) {
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { try { p.ws.close(4001); } catch { /* 무시 */ } } // (4001: 같은 폰의 다른 화면이 이어받음)
-  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = !!(ws.sse || ws.secure); // (HTTPS로 붙은 폰 = 휘두르기 모드)
+  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p; p.motion = ws.motion === undefined ? !!(ws.sse || ws.secure) : ws.motion; // (말해 주지 않는 예전 화면은 HTTPS로 붙었으면 휘두르기 모드)
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
   pushAll();

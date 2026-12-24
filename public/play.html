@@ -193,10 +193,14 @@
 
   // ---------- 서버 ----------
   // 터치 모드(http): 웹소켓. 휘두르기 모드(https): 아이폰이 자체 인증서로 wss를 못 써서 서버 → 폰 SSE, 폰 → 서버 POST
-  var MOTION = location.protocol === 'https:';
+  // 밖에서 온 폰(OUT: 다른 네트워크에서 허브의 문을 거쳐 옴)은 두 모드가 같은 https 주소 하나(인증서가 멀쩡함)라, 주소가 아니라 이 폰에 기억해 둔 선택으로 정함. 처음에는 폰이면 휘두르기.
+  // 이때 길은 PartyLink 하나만 씀: SSE · 큰 화면을 거치는 WebRTC는 같은 와이파이의 휘두르기 주소(LAN)에서만
+  var OUT = !!(HUB && HUB.out);
+  var isPhone = !!window.DeviceMotionEvent && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window) && (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  var MOTION = OUT ? (store.get('fence_mode') || (isPhone ? 'motion' : 'touch')) === 'motion' : location.protocol === 'https:', LAN = MOTION && !OUT;
   if (MOTION) $('wait-note').innerHTML = '기다리는 동안 응원 버튼을 누르면 큰 화면 관중이 들썩여요.<br>내 차례가 되면 폰이 저절로 칼로 바뀌어요. <b>세로</b>로 칼처럼 쥐세요.';
   // 휘두르기 모드도 먼저 wss를 해 보고(안드로이드는 됨 → 제일 빠름), 1.5초 안에 안 열리면(아이폰) SSE + POST로 바꿈
-  var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null, useSse = MOTION && /[?&]sse=1/.test(location.search), wsWorked = false; // (?sse=1: 시험용으로 SSE 강제)
+  var cid = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), outQ = [], inflight = false, es = null, useSse = LAN && /[?&]sse=1/.test(location.search), wsWorked = false; // (?sse=1: 시험용으로 SSE 강제)
   // 길은 셋. ① 서버까지 바로 가는 빠른 길(허브의 PartyLink가 웹소켓과 같이 엶. 사라진 것은 건너뜀) ② 웹소켓(아이폰 휘두르기는 HTTPS 요청) ③ 큰 화면 브라우저를 거치는 WebRTC(휘두르기 모드, ①이 없을 때만)
   //  - 걷기 · 칼 기울기(in): 새것 하나만 있으면 됨 → ① → ③의 '빠져도 되는' 통로 → ②
   //  - 찌르기 · 막기 · 참가처럼 빠지면 안 되는 것: ①이 열려 있으면 ②로 (in이 ①로 빠져서 한가함), 아니면 찌르기 · 막기는 ③의 '꼭 도착하는' 통로
@@ -239,12 +243,13 @@
   function stopRtc() { clearTimeout(rtcTimer); rtcTimer = 0; clearInterval(pingT); var p = pc; pc = null; dc = null; di = null; if (p) try { p.close(); } catch (e) { /* 무시 */ } paintNet(); }
   // 1초마다 길을 살핌: 서버까지 바로 가는 빠른 길이 열려 있으면 큰 화면을 거치던 길은 닫고, 4초 동안 안 열려 있으면 큰 화면 쪽을 이음
   if (MOTION) setInterval(function () {
+    if (OUT) return paintNet();
     if (fastPath()) { if (slowS) slowS = 0; else if (pc || rtcTimer) stopRtc(); } // (한 박자 뒤에 닫음: 방금 그 길로 보낸 찌르기가 도착할 틈)
     else if (++slowS >= 4 && !pc && !rtcTimer && (useSse || (ws && ws.readyState === 1))) startRtc();
     paintNet();
   }, 1000);
   function startRtc() {
-    if (!MOTION || typeof RTCPeerConnection !== 'function') return;
+    if (!LAN || typeof RTCPeerConnection !== 'function') return;
     stopRtc(); if (fastPath()) return;
     var p = pc = new RTCPeerConnection({ iceServers: [] }), ch = dc = p.createDataChannel('e', { ordered: false });
     di = p.createDataChannel('in', { ordered: false, maxRetransmits: 0 }); diStuck = 0;
@@ -268,10 +273,10 @@
   }
 
   function onOpen() {
-    if (MOTION) { // (큰 화면을 거치는 길은 서버 연결 하나에 묶여 있어서, 서버에 다시 붙으면 새로 이어야 함. PartyLink가 빠른 길을 여는 중이면 위의 1초 박자가 기다렸다가 판단함)
+    if (LAN) { // (큰 화면을 거치는 길은 서버 연결 하나에 묶여 있어서, 서버에 다시 붙으면 새로 이어야 함. PartyLink가 빠른 길을 여는 중이면 위의 1초 박자가 기다렸다가 판단함)
       stopRtc(); slowS = 0; rtcTimer = setTimeout(function () { rtcTimer = 0; if (useSse || !ws.fast || ws.path === 'old') startRtc(); }, 300);
     }
-    retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key });
+    retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key, motion: MOTION });
   }
   // 같은 폰에서 QR을 또 찍어 탭이 둘이면 서버가 앞의 것을 끊음(4001). 뒤에 숨은 탭까지 바로 다시 붙으면 둘이 1초마다 서로를 끊으니, 숨은 쪽은 다시 보일 때 이음
   function whenSeen(f) { document.addEventListener('visibilitychange', function on() { if (document.hidden) return; document.removeEventListener('visibilitychange', on); f(); }); }
@@ -283,14 +288,14 @@
       es.onerror = function () { $('net').classList.add('on'); }; // (EventSource가 알아서 다시 붙음 → 붙으면 onopen에서 다시 hello)
       return;
     }
-    var w, url = (MOTION ? 'wss://' : 'ws://') + location.host + '/ws'; try { w = ws = window.PartyLink ? PartyLink.open(url) : new WebSocket(url); } catch (e) { if (MOTION) { useSse = true; return connect(); } return; }
+    var w, url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'; try { w = ws = window.PartyLink ? PartyLink.open(url) : new WebSocket(url); } catch (e) { if (LAN) { useSse = true; return connect(); } return; }
     var opened = false;
-    var giveUp = MOTION && !wsWorked ? setTimeout(function () { if (!opened) { w.onclose = null; try { w.close(); } catch (e) { /* 무시 */ } useSse = true; connect(); } }, 1500) : 0;
+    var giveUp = LAN && !wsWorked ? setTimeout(function () { if (!opened) { w.onclose = null; try { w.close(); } catch (e) { /* 무시 */ } useSse = true; connect(); } }, 1500) : 0;
     w.onopen = function () { opened = true; wsWorked = true; clearTimeout(giveUp); onOpen(); };
     w.onmessage = function (ev) { onMsg(ev.data); };
     w.onclose = function (ev) {
       clearTimeout(giveUp);
-      if (MOTION && !opened && !wsWorked) { useSse = true; return connect(); } // (아이폰: wss가 안 됨 → SSE + POST)
+      if (LAN && !opened && !wsWorked) { useSse = true; return connect(); } // (아이폰: wss가 안 됨 → SSE + POST)
       $('net').classList.add('on'); if (ev && ev.code === 4001 && document.hidden) return whenSeen(connect);
       retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry);
     };
@@ -306,9 +311,9 @@
       else if (m.t === 'fx') onFx(m.k);
       else if (m.t === 'sig') onSig(m.data);
       else if (m.t === 'hubgo') { // 허브가 다른 게임을 골랐어요 (휘두르기 모드는 https라 허브 대신 이 서버가 알려 줌)
-        if (HUB && m.port) location.href = 'http://' + location.hostname + ':' + m.port + '/#hub=' + encodeURIComponent(HUB.token || '') + '&name=' + encodeURIComponent(HUB.name || (me && me.name) || '');
+        if (HUB && !OUT && m.port) location.href = 'http://' + location.hostname + ':' + m.port + '/#hub=' + encodeURIComponent(HUB.token || '') + '&name=' + encodeURIComponent(HUB.name || (me && me.name) || '');
       }
-      else if (m.t === 'rtc_reset') { if (MOTION) setTimeout(startRtc, 200 + Math.random() * 400); }
+      else if (m.t === 'rtc_reset') { if (LAN) setTimeout(startRtc, 200 + Math.random() * 400); }
       else if (m.t === 'acct') { if (m.ok && !me) $('join-sub').textContent = '계정 ' + m.id + '(으)로 들어가요'; }
       else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : m.code === 'acct_in_use' ? '이 계정으로 이미 다른 폰이 들어와 있어요' : '닉네임을 확인해 주세요'; }
     }
@@ -325,31 +330,35 @@
   connect();
 
   // ---------- 모드 바꾸기 (터치 ↔ 휘두르기). 주소가 달라서(http/https) 열쇠 · 표 · 닉네임을 주소 뒤에 실어 보냄 ----------
+  // (밖에서 온 폰은 주소가 하나라, 고른 모드만 기억해 두고 이 화면을 다시 엶. 열쇠가 그대로라 줄 · 계정도 그대로 이어짐)
   var info = null;
   // 휘두르기 모드가 기본: 폰(센서 있음)으로 http 주소에 들어오면 바로 https 휘두르기 주소로 넘김.
   // 터치 모드를 직접 고른 사람, 또는 방금 넘어갔다가 되돌아온 사람(인증서 경고에서 '뒤로' 등)은 그대로 둠
-  var isPhone = !!window.DeviceMotionEvent && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window) && (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
   var tried = 0; try { tried = +sessionStorage.getItem('fence_try') || 0; } catch (e) { /* 무시 */ }
-  var autoMotion = !MOTION && isPhone && store.get('fence_mode') !== 'touch' && Date.now() - tried > 90000;
+  var autoMotion = !MOTION && !OUT && isPhone && store.get('fence_mode') !== 'touch' && Date.now() - tried > 90000;
   if (autoMotion) $('join-sub').textContent = '폰 휘두르기 모드로 옮기는 중…';
-  fetch('/api/info').then(function (r) { return r.json(); }).then(function (j) {
+  if (!OUT) fetch('/api/info').then(function (r) { return r.json(); }).then(function (j) {
     info = j;
     if (autoMotion && info.motion) { try { sessionStorage.setItem('fence_try', String(Date.now())); } catch (e) { /* 무시 */ } location.href = modeUrl(); return; }
     if (autoMotion) $('join-sub').textContent = '닉네임을 정하고 참가하세요';
     render();
   }).catch(function () { if (autoMotion) $('join-sub').textContent = '닉네임을 정하고 참가하세요'; });
-  window.addEventListener('pageshow', function (e) { if (e.persisted && !MOTION) { $('join-sub').textContent = '휘두르기 모드가 안 열리면 여기서 터치로 하면 돼요'; render(); } });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && !MOTION && !OUT) { $('join-sub').textContent = '휘두르기 모드가 안 열리면 여기서 터치로 하면 돼요'; render(); } });
   function modeUrl() {
     var to = MOTION ? info && info.touch : info && info.motion; if (!to) return null;
     var n = (me && me.name) || $('name').value.trim();
     return to + '#key=' + encodeURIComponent(key) + (HUB && HUB.token ? '&hub=' + encodeURIComponent(HUB.token) : '') + (n ? '&name=' + encodeURIComponent(n) + '&nm=' + encodeURIComponent(n) : '') + '&mode=' + (MOTION ? 'touch' : 'motion');
   }
-  [].forEach.call(document.querySelectorAll('.modeBtn'), function (b) { b.onclick = function () { var u = modeUrl(); if (!u) return; store.set('fence_mode', MOTION ? 'touch' : 'motion'); location.href = u; }; });
+  [].forEach.call(document.querySelectorAll('.modeBtn'), function (b) { b.onclick = function () {
+    var u = modeUrl(), n = $('name').value.trim(); if (!u && !OUT) return;
+    store.set('fence_mode', MOTION ? 'touch' : 'motion'); if (!OUT) { location.href = u; return; }
+    if (n) store.set('fence_name', n); location.reload();
+  }; });
   function paintMode() {
-    var u = info && (MOTION ? info.touch : info.motion);
+    var u = OUT || (info && (MOTION ? info.touch : info.motion));
     [].forEach.call(document.querySelectorAll('.modeBtn'), function (b) {
       b.hidden = !u || (st && st.side && st.phase !== 'lobby');
-      b.innerHTML = MOTION ? '👆 터치 모드로 바꾸기' : '📱 폰 휘두르기 모드로 바꾸기<small>폰을 칼처럼 직접 휘둘러요 · 처음 한 번 "안전하지 않음 → 계속"</small>';
+      b.innerHTML = MOTION ? '👆 터치 모드로 바꾸기' : '📱 폰 휘두르기 모드로 바꾸기<small>폰을 칼처럼 직접 휘둘러요' + (OUT ? '' : ' · 처음 한 번 "안전하지 않음 → 계속"') + '</small>';
     });
     [].forEach.call(document.querySelectorAll('.sensorBtn'), function (b) { b.hidden = !MOTION || (fm && fm.on()); });
   }
@@ -359,7 +368,7 @@
   function mlast(t, c) { var el = $('mlast'); el.textContent = t; el.style.color = c || '#fff'; clearTimeout(lastTxtT); lastTxtT = setTimeout(function () { el.textContent = ''; }, 700); }
   function sensorOn() {
     return fm.enable().then(function () { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); render(); })
-      .catch(function (e) { $('msg').textContent = e && e.message === 'denied' ? '센서를 허용하지 않았어요. 사파리를 완전히 닫았다가 다시 들어와서 "허용"을 눌러 주세요' : '이 폰은 움직임 센서를 쓸 수 없어요. 아래 터치 모드로 해 주세요'; toast('센서를 못 켰어요', '#ff3d5a', 1500); render(); });
+      .catch(function (e) { $('msg').textContent = e && e.message === 'denied' ? '센서를 허용하지 않았어요. ' + (OUT ? '이 앱을' : '사파리를') + ' 완전히 닫았다가 다시 들어와서 "허용"을 눌러 주세요' : '이 폰은 움직임 센서를 쓸 수 없어요. 아래 터치 모드로 해 주세요'; toast('센서를 못 켰어요', '#ff3d5a', 1500); render(); });
   }
   if (MOTION && window.FenceMotion) {
     fm = FenceMotion.create({
