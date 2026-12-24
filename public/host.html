@@ -179,6 +179,19 @@ function chip(p, extra) {
   const e = document.createElement('em'); e.textContent = extra || (p.rec ? p.rec.w + '승 ' + p.rec.l + '패' : p.wins ? '오늘 ' + p.wins + '승' : ''); d.appendChild(e);
   return d;
 }
+// 줄 선 사람 목록은 바뀌었을 때만 새로 그림 (경기 중엔 상태가 초당 60번 오는데, 매번 지우고 다시 만들면 사람이 많을수록 큰 화면이 헛일을 함)
+let queueWas = '';
+function paintQueue(m) {
+  const key = m.max + JSON.stringify(m.queue); if (key === queueWas) return; queueWas = key;
+  $('qcount').textContent = '들어온 사람 ' + m.queue.length + ' / ' + m.max;
+  const ql = $('qlist'); ql.textContent = '';
+  if (!m.queue.length) { const e = document.createElement('p'); e.className = 'hint'; e.textContent = 'QR을 찍고 들어와요. 혼자면 연습 로봇을 넣어 보세요.'; ql.appendChild(e); }
+  m.queue.forEach((p) => ql.appendChild(chip(p)));
+  $('start').disabled = m.queue.length < 2;
+  $('start').textContent = m.queue.length < 2 ? '두 명부터 시작할 수 있어요' : '시작 (' + m.queue[0].name + ' 대 ' + m.queue[1].name + ')';
+  const qn = $('qnext'); qn.textContent = '';
+  m.queue.slice(2).forEach((p, i) => qn.appendChild(chip(p, i === 0 ? '다음' : (i + 1) + '번째')));
+}
 function onSnap(m) {
   const prevPhase = snap && snap.phase;
   snap = m; target = m.target; paintTargets();
@@ -188,14 +201,7 @@ function onSnap(m) {
   $('help').classList.toggle('on', !lobby);
   $('stop').classList.toggle('on', !lobby);
   $('queue').classList.toggle('on', !lobby && m.queue.length > 2);
-  $('qcount').textContent = '들어온 사람 ' + m.queue.length + ' / ' + m.max;
-  const ql = $('qlist'); ql.textContent = '';
-  if (!m.queue.length) { const e = document.createElement('p'); e.className = 'hint'; e.textContent = 'QR을 찍고 들어와요. 혼자면 연습 로봇을 넣어 보세요.'; ql.appendChild(e); }
-  m.queue.forEach((p) => ql.appendChild(chip(p)));
-  $('start').disabled = m.queue.length < 2;
-  $('start').textContent = m.queue.length < 2 ? '두 명부터 시작할 수 있어요' : '시작 (' + m.queue[0].name + ' 대 ' + m.queue[1].name + ')';
-  const qn = $('qnext'); qn.textContent = '';
-  m.queue.slice(2).forEach((p, i) => qn.appendChild(chip(p, i === 0 ? '다음' : (i + 1) + '번째')));
+  paintQueue(m);
   if (m.bout) {
     for (const s of ['L', 'R']) {
       const f = m.bout[s];
